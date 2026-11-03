@@ -1,12 +1,17 @@
 package com.backlife.feed
 
-/** A social network tab. Each one is a WebView pointed at the network's mobile website. */
+/** A social network tab. Each one is a WebView pointed at the network's website. */
 enum class Network(
     val id: String,
     val label: String,
     val homeUrl: String,
     /** Hosts allowed to load inside the tab; anything else opens in the system browser. */
     val hosts: List<String>,
+    /**
+     * Pretend to be a desktop browser. Needed for Messenger: the mobile site refuses to show
+     * messages and tells you to install the app, the desktop site works fine.
+     */
+    val desktop: Boolean = false,
 ) {
     INSTAGRAM(
         "instagram", "Instagram", "https://www.instagram.com/",
@@ -24,8 +29,9 @@ enum class Network(
         listOf("facebook.com", "fb.com", "fbcdn.net", "fbsbx.com", "messenger.com", "fb.watch"),
     ),
     MESSENGER(
-        "messenger", "Messages", "https://m.facebook.com/messages/",
-        listOf("facebook.com", "fb.com", "fbcdn.net", "fbsbx.com", "messenger.com"),
+        "messenger", "Messages", "https://www.messenger.com/",
+        listOf("messenger.com", "facebook.com", "fb.com", "fbcdn.net", "fbsbx.com"),
+        desktop = true,
     );
 
     fun allowsHost(host: String?): Boolean {

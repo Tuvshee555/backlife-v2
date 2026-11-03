@@ -23,6 +23,8 @@ class StatsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         b = ActivityStatsBinding.inflate(layoutInflater)
         setContentView(b.root)
+        Edge.pad(b.statsScreen)
+        setSupportActionBar(b.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
     }
 

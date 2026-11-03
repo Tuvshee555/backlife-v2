@@ -3,14 +3,7 @@
         <item name="colorPrimary">@color/brand</item>
         <item name="colorPrimaryContainer">@color/brand_container</item>
         <item name="colorOnPrimaryContainer">@color/on_brand_container</item>
-        <item name="android:statusBarColor">?attr/colorSurface</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">?attr/colorSurface</item>
-    </style>
-
-    <style name="Theme.BackLife.WithActionBar" parent="Theme.Material3.DayNight">
-        <item name="colorPrimary">@color/brand</item>
-        <item name="colorPrimaryContainer">@color/brand_container</item>
-        <item name="colorOnPrimaryContainer">@color/on_brand_container</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

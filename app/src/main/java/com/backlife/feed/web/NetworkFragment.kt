@@ -55,6 +55,7 @@ class NetworkFragment : Fragment() {
     private var loadedOnce = false
     private var lastScript: String? = null
     private var startScript: ScriptHandler? = null
+    private var desktopScript: ScriptHandler? = null
 
     // ---- file upload
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -136,17 +137,16 @@ class NetworkFragment : Fragment() {
             mediaPlaybackRequiresUserGesture = false
             loadWithOverviewMode = true
             useWideViewPort = true
-            builtInZoomControls = false
+            builtInZoomControls = network.desktop
+            displayZoomControls = false
             allowFileAccess = false
             allowContentAccess = true
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            setSupportMultipleWindows(false)
-            javaScriptCanOpenWindowsAutomatically = false
-            // Look like Chrome, not a WebView: some sites degrade or block "; wv" user agents.
-            userAgentString = userAgentString
-                .replace("; wv", "")
-                .replace(Regex("Version/\\d+\\.\\d+ "), "")
+            // Login flows (Facebook, Google) sometimes open popups; route them into this view.
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            userAgentString = if (network.desktop) UserAgent.desktop(this) else UserAgent.mobile(this)
         }
         applyDarkMode(wv)
 
@@ -188,6 +188,7 @@ class NetworkFragment : Fragment() {
 
     private fun destroyWebView() {
         startScript = null
+        desktopScript = null
         lastScript = null
         webView?.let {
             b.webContainer.removeView(it)
@@ -246,8 +247,20 @@ class NetworkFragment : Fragment() {
         try {
             startScript?.remove()
             startScript = WebViewCompat.addDocumentStartJavaScript(wv, script, setOf("*"))
+            if (network.desktop && desktopScript == null) {
+                desktopScript = WebViewCompat.addDocumentStartJavaScript(wv, DESKTOP_FIT, setOf("*"))
+            }
         } catch (_: Exception) {
             startScript = null
+        }
+    }
+
+    /** Opens a URL that a page tried to open in a new window (popup) inside this tab. */
+    fun openInThisTab(url: String) {
+        val wv = webView ?: return
+        val host = Uri.parse(url).host
+        if (network.allowsHost(host)) wv.loadUrl(url) else {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }
     }
 
@@ -405,6 +418,24 @@ class NetworkFragment : Fragment() {
 
     companion object {
         private const val ARG = "network"
+
+        /**
+         * Desktop sites have no viewport meta tag, so the WebView lays them out ~980px wide and
+         * shrinks them. Adding one makes the page use the phone's real width, which on
+         * messenger.com gives a usable single-column layout.
+         */
+        private val DESKTOP_FIT = """
+            (function () {
+              function add() {
+                if (!document.head) return false;
+                var m = document.querySelector('meta[name="viewport"]');
+                if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+                m.content = 'width=device-width, initial-scale=1, maximum-scale=3';
+                return true;
+              }
+              if (!add()) new MutationObserver(function (_, o) { if (add()) o.disconnect(); }).observe(document.documentElement, { childList: true, subtree: true });
+            })();
+        """.trimIndent()
         fun newInstance(n: Network) = NetworkFragment().apply {
             arguments = Bundle().apply { putString(ARG, n.id) }
         }

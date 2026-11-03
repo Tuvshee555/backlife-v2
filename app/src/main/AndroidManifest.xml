@@ -37,14 +37,12 @@
             android:name=".ui.SettingsActivity"
             android:exported="false"
             android:label="@string/settings"
-            android:theme="@style/Theme.BackLife.WithActionBar"
             android:parentActivityName=".MainActivity" />
 
         <activity
             android:name=".ui.StatsActivity"
             android:exported="false"
             android:label="@string/stats"
-            android:theme="@style/Theme.BackLife.WithActionBar"
             android:parentActivityName=".ui.SettingsActivity" />
 
         <provider

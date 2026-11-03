@@ -104,11 +104,14 @@ object FilterScript {
   /** Walk up from an element to the feed card (post / list item) that contains it. */
   function cardOf(el) {
     var n = el, prev = el, i;
-    var tooTall = window.innerHeight * 2.5;
+    var tooTall = window.innerHeight * 1.6;
     for (i = 0; i < 25 && n; i++) {
       var p = n.parentElement;
-      if (!p || p === document.body || p === document.documentElement) return n;
-      if (n.offsetHeight > tooTall) return prev;
+      if (!p || p === document.body || p === document.documentElement) {
+        // Reached the page root. Never hide a root that fills the screen (that is the whole app).
+        return (n !== el && n.offsetHeight >= window.innerHeight * 0.9) ? prev : n;
+      }
+      if (n !== el && n.offsetHeight > tooTall) return prev;
       if (n.tagName === 'ARTICLE') return n;
       var role = p.getAttribute('role');
       if (role === 'feed' || role === 'main' || p.tagName === 'MAIN' ||

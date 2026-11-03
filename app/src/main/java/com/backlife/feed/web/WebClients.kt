@@ -3,6 +3,7 @@ package com.backlife.feed.web
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Message
 import android.view.View
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -16,20 +17,21 @@ class FeedWebViewClient(private val f: NetworkFragment) : WebViewClient() {
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val url = request.url
-        val scheme = url.scheme?.lowercase()
-        if (scheme == "http" || scheme == "https") {
-            if (f.network.allowsHost(url.host)) return false
-            // Anything off-network opens in the real browser so the tab stays focused.
-            openExternal(url)
-            return true
+        return when (url.scheme?.lowercase()) {
+            "http", "https" -> {
+                if (f.network.allowsHost(url.host)) {
+                    false
+                } else {
+                    // Off-network links open in the real browser so the tab stays focused.
+                    openExternal(url)
+                    true
+                }
+            }
+            // Only these may leave the app. Everything else (intent://, youtube://, fb://,
+            // vnd.youtube:, market://...) is the site trying to push you into the native app.
+            "mailto", "tel", "sms", "geo" -> { openExternal(url); true }
+            else -> true
         }
-        if (scheme == "intent") {
-            // intent:// links (e.g. "open in app" banners): ignore, stay on the web version.
-            return true
-        }
-        // mailto:, tel:, etc.
-        openExternal(url)
-        return true
     }
 
     private fun openExternal(url: Uri) {
@@ -68,6 +70,23 @@ class FeedChromeClient(private val f: NetworkFragment) : WebChromeClient() {
 
     override fun onProgressChanged(view: WebView, newProgress: Int) {
         f.setProgress(newProgress)
+    }
+
+    /** window.open / target=_blank: capture the URL and load it in the tab instead of a popup. */
+    override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+        val temp = WebView(view.context)
+        temp.settings.javaScriptEnabled = true
+        temp.settings.userAgentString = view.settings.userAgentString
+        temp.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                f.openInThisTab(request.url.toString())
+                v.destroy()
+                return true
+            }
+        }
+        (resultMsg.obj as WebView.WebViewTransport).webView = temp
+        resultMsg.sendToTarget()
+        return true
     }
 
     override fun onShowFileChooser(

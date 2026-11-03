@@ -11,6 +11,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.backlife.feed.databinding.ActivityMainBinding
 import com.backlife.feed.prefs.Prefs
+import com.backlife.feed.ui.Edge
 import com.backlife.feed.ui.SettingsActivity
 import com.backlife.feed.web.NetworkFragment
 
@@ -27,6 +28,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        Edge.pad(b.content)
 
         b.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
@@ -96,7 +98,7 @@ class MainActivity : AppCompatActivity() {
         fullscreenDone = onDone
         b.fullscreenContainer.addView(view)
         b.fullscreenContainer.visibility = View.VISIBLE
-        b.bottomNav.visibility = View.GONE
+        b.content.visibility = View.INVISIBLE
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, b.root).apply {
@@ -109,7 +111,7 @@ class MainActivity : AppCompatActivity() {
         val v = fullscreenView ?: return
         b.fullscreenContainer.removeView(v)
         b.fullscreenContainer.visibility = View.GONE
-        b.bottomNav.visibility = View.VISIBLE
+        b.content.visibility = View.VISIBLE
         fullscreenView = null
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         WindowCompat.setDecorFitsSystemWindows(window, true)

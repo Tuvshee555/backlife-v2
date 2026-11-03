@@ -13,6 +13,8 @@ class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+        Edge.pad(findViewById(R.id.settingsRoot))
+        setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         unlocked = savedInstanceState?.getBoolean("unlocked") ?: false
 

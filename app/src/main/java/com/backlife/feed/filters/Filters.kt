@@ -23,6 +23,16 @@ object Filters {
     // ------------------------------------------------------------------ Instagram
     private val instagram = listOf(
         Filter(
+            id = "ig_nag", network = INSTAGRAM,
+            title = "Hide 'Use the app' banners", summary = "Instagram's prompts to install the official app.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "a[href*=\"play.google.com\"]", "a[href^=\"intent://\"]",
+                "div:has(> a[href*=\"play.google.com/store/apps/details?id=com.instagram\"])",
+            ),
+            texts = listOf("Use the app", "Open app", "Open the app", "Get the app", "Install app", "Open Instagram", "Get Instagram"),
+        ),
+        Filter(
             id = "ig_reels_tab", network = INSTAGRAM,
             title = "Hide Reels tab", summary = "The Reels button and the Reels page are gone.",
             defaultOn = true, alwaysOn = true,
@@ -38,12 +48,25 @@ object Filters {
             defaultOn = true,
             hide = listOf(
                 "article:has(a[href^=\"/reel/\"])",
+                "article:has(svg[aria-label=\"Clip\"])",
+                "article:has(svg[aria-label=\"Reel\"])",
                 "a[href^=\"/reel/\"]",
                 "div:has(> div > a[href^=\"/reel/\"])",
             ),
-            cards = listOf("a[href^=\"/reel/\"]"),
+            cards = listOf("a[href^=\"/reel/\"]", "svg[aria-label=\"Clip\"]", "svg[aria-label=\"Reel\"]"),
             texts = listOf("Suggested reels", "Reels"),
             kicks = listOf(Kick("^/reel/", "/")),
+            // Reels in the home feed are tall portrait videos (9:16). Normal video posts are
+            // square or 4:5. Only applied on the feed itself, never on a single post page.
+            js = """
+                if (location.pathname !== '/') return;
+                document.querySelectorAll('video').forEach(function (v) {
+                  if (v.closest('[data-blf="1"]')) return;
+                  var r = v.getBoundingClientRect();
+                  var ratio = r.width > 0 ? r.height / r.width : (v.videoWidth > 0 ? v.videoHeight / v.videoWidth : 0);
+                  if (ratio > 1.45) B.hide(B.cardOf(v));
+                });
+            """.trimIndent(),
         ),
         Filter(
             id = "ig_ai_posts", network = INSTAGRAM,
@@ -135,6 +158,17 @@ object Filters {
     // ------------------------------------------------------------------ YouTube
     private val youtube = listOf(
         Filter(
+            id = "yt_nag", network = YOUTUBE,
+            title = "Hide 'Open app' prompts", summary = "YouTube's prompts to open the official app.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "ytm-mealbar-promo-renderer", "ytm-app-upsell-renderer", "a[href^=\"intent://\"]",
+                "a[href*=\"play.google.com\"]", "ytm-mobile-topbar-renderer a[href*=\"youtube.com/app\"]",
+                "button[aria-label=\"Open App\"]", "button[aria-label=\"Open app\"]",
+            ),
+            texts = listOf("Open App", "Open app", "Get the YouTube app", "Use the app"),
+        ),
+        Filter(
             id = "yt_shorts", network = YOUTUBE,
             title = "Hide Shorts", summary = "Shorts shelves, the Shorts tab and Shorts in search are gone. A Shorts link opens as a normal video.",
             defaultOn = true, alwaysOn = true,
@@ -219,6 +253,19 @@ object Filters {
 
     // ------------------------------------------------------------------ Facebook
     private val facebook = listOf(
+        Filter(
+            id = "fb_nag", network = FACEBOOK,
+            title = "Hide 'Get Facebook' banners", summary = "Facebook's prompts to install the official apps.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "a[href*=\"play.google.com\"]", "a[href^=\"intent://\"]", "a[href^=\"fb://\"]",
+                "div:has(> a[href*=\"play.google.com/store/apps/details?id=com.facebook\"])",
+            ),
+            texts = listOf(
+                "Get Facebook for Android and browse faster.", "Get Facebook for Android", "Open Facebook",
+                "Use the app", "Open app", "Get Messenger", "Open Messenger", "Install app",
+            ),
+        ),
         Filter(
             id = "fb_watch", network = FACEBOOK,
             title = "Hide Watch", summary = "The Video/Watch tab and page.",
