@@ -154,6 +154,7 @@ class LimitsFragment : BaseSettingsFragment() {
         val labels = values.map { if (it == "0") "No limit" else "$it minutes" }.toTypedArray()
         for (n in Network.entries) {
             ListPreference(requireContext()).apply {
+                key = "limit_ui_${n.id}" // dialogs look preferences up by key
                 title = n.label
                 isIconSpaceReserved = false
                 entries = labels

@@ -27,7 +27,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.backlife.feed.MainActivity
 import com.backlife.feed.Network
@@ -52,6 +54,7 @@ class NetworkFragment : Fragment() {
     private var webView: WebView? = null
     private var loadedOnce = false
     private var lastScript: String? = null
+    private var startScript: ScriptHandler? = null
 
     // ---- file upload
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -169,15 +172,23 @@ class NetworkFragment : Fragment() {
             }
         }
 
-        if (!loadedOnce) {
-            loadedOnce = true
-            wv.loadUrl(network.homeUrl)
-        } else {
-            wv.loadUrl(network.homeUrl)
-        }
+        // Register the filter engine before the first load so it runs at document start.
+        val script = FilterScript.build(network)
+        registerStartScript(wv, script)
+        lastScript = script
+
+        loadedOnce = true
+        wv.loadUrl(network.homeUrl)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        webView?.let { applyDarkMode(it) }
     }
 
     private fun destroyWebView() {
+        startScript = null
+        lastScript = null
         webView?.let {
             b.webContainer.removeView(it)
             it.stopLoading()
@@ -210,16 +221,33 @@ class NetworkFragment : Fragment() {
     fun inject() {
         val wv = webView ?: return
         val script = FilterScript.build(network)
+        if (script != lastScript) registerStartScript(wv, script)
         lastScript = script
         wv.evaluateJavascript(script, null)
     }
 
     /** Re-inject only when settings changed since the last injection. */
     fun refreshIfChanged() {
+        val wv = webView ?: return
         val script = FilterScript.build(network)
         if (script != lastScript) {
+            registerStartScript(wv, script)
             lastScript = script
-            webView?.evaluateJavascript(script, null)
+            wv.evaluateJavascript(script, null)
+        }
+    }
+
+    /**
+     * Run the engine before any page script, on every navigation, so blocked content never
+     * flashes. Falls back silently on old WebViews; evaluateJavascript still covers them.
+     */
+    private fun registerStartScript(wv: WebView, script: String) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        try {
+            startScript?.remove()
+            startScript = WebViewCompat.addDocumentStartJavaScript(wv, script, setOf("*"))
+        } catch (_: Exception) {
+            startScript = null
         }
     }
 
