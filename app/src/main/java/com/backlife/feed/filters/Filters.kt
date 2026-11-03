@@ -201,9 +201,12 @@ object Filters {
             title = "Search and You only", summary = "No Home, no Subscriptions, no Trending. You get the You page (history, playlists, saved), search, and the videos you open.",
             defaultOn = true, alwaysOn = true,
             hide = listOf(
-                // The whole bottom pivot bar: only "You" would be left, and the YouTube tab
-                // button already brings you back to the You page.
-                "ytm-pivot-bar-renderer", ".pivot-bar", "ytm-pivot-bar-item-renderer", "[class*=\"pivot-bar\"]",
+                // Bottom bar: everything except "You".
+                "ytm-pivot-bar-item-renderer:has(.pivot-home)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Home\"])",
+                "ytm-pivot-bar-item-renderer:has(.pivot-subs)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Subscriptions\"])",
+                "ytm-pivot-bar-item-renderer:has(.pivot-shorts)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Shorts\"])",
+                "ytm-pivot-bar-item-renderer:has(.pivot-w2w)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Create\"])",
+                "ytm-pivot-bar-item-renderer:has(a[href=\"/\"])", "ytm-pivot-bar-item-renderer:has(a[href=\"/feed/subscriptions\"])",
                 "a[href=\"/\"]", "a[href=\"/feed/subscriptions\"]", "a[href=\"/feed/trending\"]", "a[href=\"/feed/explore\"]",
                 "ytm-item-section-renderer[section-identifier=\"related-items\"]",
                 "ytm-item-section-renderer[section-identifier=\"related-items-chips\"]",
@@ -218,24 +221,25 @@ object Filters {
             js = """
                 var t = document.querySelector('ytm-autonav-toggle-button-renderer button[aria-pressed="true"], .ytm-autonav-toggle-button-container[aria-pressed="true"], .ytp-autonav-toggle-button[aria-checked="true"]');
                 if (t) { try { t.click(); } catch (e) {} }
-                // Fallback for the bottom bar if YouTube renames its elements: find the bar by
-                // its "Home"/"You" labels and hide the whole thing.
-                var labels = { home: 1, you: 1, subscriptions: 1, shorts: 1, create: 1 };
-                var seen = 0, bar = null;
-                document.querySelectorAll('a, button, div[role="tab"], div[role="button"]').forEach(function (el) {
-                  if (bar) return;
+                // Bottom bar, independent of YouTube's element names: find every item in the
+                // bottom 25% of the screen labelled Home / Subscriptions / Shorts / Create and
+                // hide that item. "You" is the only one left.
+                var kill = { home: 1, subscriptions: 1, shorts: 1, create: 1, library: 1, explore: 1, trending: 1 };
+                document.querySelectorAll('a, button, div[role="tab"], div[role="button"], ytm-pivot-bar-item-renderer').forEach(function (el) {
+                  if (el.closest('[data-blf="1"]')) return;
                   var t = (el.textContent || '').trim().toLowerCase();
-                  if (!labels[t]) return;
+                  if (!kill[t]) return;
                   var r = el.getBoundingClientRect();
-                  if (r.top < window.innerHeight * 0.75 || r.height > 120) return; // not in a bottom bar
-                  var p = el.parentElement, i;
-                  for (i = 0; p && i < 6; i++) {
+                  if (r.height === 0 || r.top < window.innerHeight * 0.72 || r.height > 120) return; // not in a bottom bar
+                  // Climb to the bar (full width, short), remember the child of it that holds this label.
+                  var item = el, p = el.parentElement, i;
+                  for (i = 0; p && i < 8; i++) {
                     var pr = p.getBoundingClientRect();
-                    if (pr.width > window.innerWidth * 0.9 && pr.height < 140) { bar = p; break; }
-                    p = p.parentElement;
+                    if (pr.width > window.innerWidth * 0.9 && pr.height < 140 && p.children.length >= 2) { B.hide(item); return; }
+                    item = p; p = p.parentElement;
                   }
+                  B.hide(el);
                 });
-                if (bar && !bar.closest('[data-blf="1"]')) B.hide(bar);
             """.trimIndent(),
         ),
         Filter(
