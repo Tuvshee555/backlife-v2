@@ -1,6 +1,5 @@
 package com.backlife.feed
 
-import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.View
@@ -12,7 +11,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.backlife.feed.databinding.ActivityMainBinding
 import com.backlife.feed.prefs.Prefs
 import com.backlife.feed.ui.Edge
-import com.backlife.feed.ui.SettingsActivity
 import com.backlife.feed.web.NetworkFragment
 
 class MainActivity : AppCompatActivity() {
@@ -30,19 +28,15 @@ class MainActivity : AppCompatActivity() {
         setContentView(b.root)
         Edge.pad(b.content)
 
+        // Locked build: only Instagram (messages) and YouTube (search + You). No settings screen.
         b.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.nav_instagram -> { showTab(Network.INSTAGRAM); true }
                 R.id.nav_youtube -> { showTab(Network.YOUTUBE); true }
-                R.id.nav_facebook -> { showTab(Network.FACEBOOK); true }
-                R.id.nav_messenger -> { showTab(Network.MESSENGER); true }
-                R.id.nav_settings -> { startActivity(Intent(this, SettingsActivity::class.java)); false }
                 else -> false
             }
         }
-        b.bottomNav.setOnItemReselectedListener { item ->
-            if (item.itemId != R.id.nav_settings) currentFragment()?.goHomeOrReload()
-        }
+        b.bottomNav.setOnItemReselectedListener { currentFragment()?.goHomeOrReload() }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -53,22 +47,14 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        if (savedInstanceState == null) {
-            val start = Network.byId(Prefs.lastTab) ?: Network.INSTAGRAM
-            b.bottomNav.selectedItemId = menuIdFor(start)
-        } else {
-            // Fragments were restored; re-select the saved tab.
-            val start = Network.byId(Prefs.lastTab) ?: Network.INSTAGRAM
-            showTab(start)
-            b.bottomNav.selectedItemId = menuIdFor(start)
-        }
+        val start = Network.byId(Prefs.lastTab).takeIf { it == Network.YOUTUBE } ?: Network.INSTAGRAM
+        if (savedInstanceState != null) showTab(start) // fragments were restored; re-select the saved tab
+        b.bottomNav.selectedItemId = menuIdFor(start)
     }
 
     private fun menuIdFor(n: Network) = when (n) {
-        Network.INSTAGRAM -> R.id.nav_instagram
         Network.YOUTUBE -> R.id.nav_youtube
-        Network.FACEBOOK -> R.id.nav_facebook
-        Network.MESSENGER -> R.id.nav_messenger
+        else -> R.id.nav_instagram
     }
 
     private fun showTab(n: Network) {

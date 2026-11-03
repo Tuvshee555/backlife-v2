@@ -37,7 +37,6 @@ import com.backlife.feed.R
 import com.backlife.feed.databinding.FragmentNetworkBinding
 import com.backlife.feed.filters.FilterScript
 import com.backlife.feed.prefs.Prefs
-import com.backlife.feed.ui.SettingsActivity
 import com.backlife.feed.usage.Usage
 import java.io.File
 import java.time.LocalDate
@@ -109,7 +108,6 @@ class NetworkFragment : Fragment() {
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _b = FragmentNetworkBinding.inflate(inflater, container, false)
-        b.limitSettings.setOnClickListener { startActivity(Intent(requireContext(), SettingsActivity::class.java)) }
         createWebView()
         return b.root
     }
