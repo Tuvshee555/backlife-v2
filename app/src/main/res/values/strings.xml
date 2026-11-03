@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">BackLife Feed</string>
+    <string name="settings">Settings</string>
+    <string name="stats">Usage &amp; streak</string>
+
+    <string name="tab_instagram">Instagram</string>
+    <string name="tab_youtube">YouTube</string>
+    <string name="tab_facebook">Facebook</string>
+    <string name="tab_messenger">Messages</string>
+    <string name="tab_settings">Settings</string>
+
+    <string name="limit_title">Time\'s up for %1$s today</string>
+    <string name="limit_body">You set a daily limit of %1$d minutes. It resets at midnight.</string>
+    <string name="limit_open_settings">Change limit</string>
+
+    <string name="pin_enter">Enter passcode</string>
+    <string name="pin_set">Choose a 4–8 digit passcode</string>
+    <string name="pin_confirm">Confirm passcode</string>
+    <string name="pin_wrong">Wrong passcode</string>
+    <string name="pin_mismatch">Passcodes don\'t match</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="reload">Reload</string>
+    <string name="go_home">Go to start page</string>
+    <string name="open_in_browser">Open in browser</string>
+</resources>

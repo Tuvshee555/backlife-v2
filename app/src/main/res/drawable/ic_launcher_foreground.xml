@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A leaf sprouting from a line: "back to life". Original artwork. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/icon_fg"
+        android:pathData="M54,78 C54,60 60,44 78,34 C78,54 68,70 54,78 Z" />
+    <path
+        android:fillColor="@color/icon_fg"
+        android:pathData="M52,78 C52,64 46,52 32,44 C32,60 40,72 52,78 Z"
+        android:fillAlpha="0.75" />
+    <path
+        android:strokeColor="@color/icon_fg"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M30,82 L78,82" />
+</vector>

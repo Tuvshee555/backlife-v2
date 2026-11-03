@@ -1,0 +1,300 @@
+package com.backlife.feed.filters
+
+import com.backlife.feed.Network
+import com.backlife.feed.Network.FACEBOOK
+import com.backlife.feed.Network.INSTAGRAM
+import com.backlife.feed.Network.YOUTUBE
+
+/**
+ * The filter catalog. Selectors target the *mobile web* versions of each site
+ * (instagram.com, m.youtube.com, m.facebook.com) as loaded with a phone user-agent.
+ *
+ * Sites change their markup often. Prefer stable hooks: hrefs, aria-labels, custom element
+ * names (YouTube) and visible label text, never obfuscated class names.
+ */
+object Filters {
+
+    private val SPONSORED = listOf(
+        "Sponsored", "Patrocinado", "Publicidad", "Publicité", "Sponsorisé", "Gesponsert",
+        "Sponsorizzato", "Реклама", "Ивээн тэтгэсэн", "Sponsorlu", "Sponsorowane", "Gesponsord",
+        "Patrocinada", "広告", "광고", "赞助内容", "贊助",
+    )
+
+    // ------------------------------------------------------------------ Instagram
+    private val instagram = listOf(
+        Filter(
+            id = "ig_reels_tab", network = INSTAGRAM,
+            title = "Hide Reels tab", summary = "The Reels button and the Reels page are gone.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "a[href=\"/reels/\"]", "a[href^=\"/reels/\"]", "a[href=\"/reels\"]",
+                "a:has(> svg[aria-label=\"Reels\"])", "div[role=\"button\"]:has(> svg[aria-label=\"Reels\"])",
+            ),
+            kicks = listOf(Kick("^/reels(/|$)", "/")),
+        ),
+        Filter(
+            id = "ig_reels_feed", network = INSTAGRAM,
+            title = "Hide Reels in the feed", summary = "Reels posted by people you follow and suggested Reels disappear from the home feed.",
+            defaultOn = true,
+            hide = listOf(
+                "article:has(a[href^=\"/reel/\"])",
+                "a[href^=\"/reel/\"]",
+                "div:has(> div > a[href^=\"/reel/\"])",
+            ),
+            cards = listOf("a[href^=\"/reel/\"]"),
+            texts = listOf("Suggested reels", "Reels"),
+            kicks = listOf(Kick("^/reel/", "/")),
+        ),
+        Filter(
+            id = "ig_ai_posts", network = INSTAGRAM,
+            title = "Hide AI posts", summary = "Posts labelled as made with AI.",
+            hide = listOf(
+                "article:has(svg[aria-label=\"AI info\"])",
+                "article:has(a[href*=\"ai_info\"])",
+                "article:has(a[href*=\"ai-info\"])",
+            ),
+            texts = listOf("Made with AI", "AI info", "AI-generated", "Imagined with AI"),
+        ),
+        Filter(
+            id = "ig_stories", network = INSTAGRAM,
+            title = "Hide Stories", summary = "The stories tray at the top of the feed and story pages.",
+            hide = listOf("a[href^=\"/stories/\"]", "div[role=\"presentation\"]:has(> div > a[href^=\"/stories/\"])"),
+            js = """
+                document.querySelectorAll('a[href^="/stories/"]').forEach(function (a) {
+                  if (a.closest('[data-blf="1"]')) return;
+                  var c = a.closest('ul') || a.closest('[role="menu"]') || a.closest('[role="list"]');
+                  if (c && c.offsetHeight < window.innerHeight * 0.6) B.hide(c);
+                });
+            """.trimIndent(),
+            kicks = listOf(Kick("^/stories/", "/")),
+        ),
+        Filter(
+            id = "ig_likes_comments", network = INSTAGRAM,
+            title = "Hide likes and comments", summary = "No like counts, like/comment buttons or comment threads.",
+            hide = listOf(
+                "a[href*=\"/liked_by/\"]", "span:has(> a[href*=\"/liked_by/\"])",
+                "section:has(> div > span > a[href*=\"/liked_by/\"])",
+                "a[href*=\"/comments/\"]", "a[href\$=\"/comments/\"]",
+                "svg[aria-label=\"Like\"]", "svg[aria-label=\"Unlike\"]", "svg[aria-label=\"Comment\"]",
+                "div[role=\"button\"]:has(> svg[aria-label=\"Like\"])",
+                "div[role=\"button\"]:has(> svg[aria-label=\"Unlike\"])",
+                "div[role=\"button\"]:has(> svg[aria-label=\"Comment\"])",
+                "button:has(svg[aria-label=\"Like\"])", "button:has(svg[aria-label=\"Comment\"])",
+                "article form:has(textarea)", "article section:has(> form textarea)",
+                "ul:has(> li > div[role=\"button\"] svg[aria-label=\"Like\"])",
+            ),
+            kicks = listOf(Kick("^/p/([^/]+)/comments/?", "/p/$1/")),
+        ),
+        Filter(
+            id = "ig_notifications", network = INSTAGRAM,
+            title = "Hide notifications", summary = "The heart/notifications button and the activity page.",
+            hide = listOf(
+                "a[href=\"/accounts/activity/\"]", "a[href^=\"/accounts/activity\"]",
+                "a:has(> svg[aria-label=\"Notifications\"])", "div[role=\"button\"]:has(> svg[aria-label=\"Notifications\"])",
+                "svg[aria-label=\"Notifications\"]",
+            ),
+            kicks = listOf(Kick("^/accounts/activity", "/")),
+        ),
+        Filter(
+            id = "ig_explore", network = INSTAGRAM,
+            title = "Hide Explore", summary = "The Explore grid. Search still works through the search page.",
+            hide = listOf("a[href=\"/explore/\"]", "a[href=\"/explore\"]", "a:has(> svg[aria-label=\"Explore\"])"),
+            kicks = listOf(Kick("^/explore/?(\\?.*)?$", "/explore/search/")),
+        ),
+        Filter(
+            id = "ig_ads", network = INSTAGRAM,
+            title = "Hide ads", summary = "Sponsored posts are removed from the feed.",
+            defaultOn = true,
+            texts = SPONSORED,
+            cards = listOf("article a[href*=\"/ads/about\"]"),
+        ),
+        Filter(
+            id = "ig_suggestions", network = INSTAGRAM,
+            title = "Hide suggestions and stop infinite scroll", summary = "No 'Suggested for you' accounts, and the feed ends where posts from people you follow end.",
+            defaultOn = true,
+            hide = listOf("a[href^=\"/explore/people\"]", "div:has(> a[href^=\"/explore/people/\"])"),
+            cards = listOf("a[href^=\"/explore/people\"]"),
+            texts = listOf(
+                "Suggested for you", "Suggested threads", "Accounts you might like", "Suggested accounts",
+                "Sugerencias para ti", "Suggestions pour vous", "Vorschläge für dich",
+            ),
+            endTexts = listOf("Suggested posts", "Publicaciones sugeridas", "Publications suggérées", "Vorgeschlagene Beiträge", "You're all caught up", "Estás al día"),
+        ),
+        Filter(
+            id = "ig_dms_only", network = INSTAGRAM,
+            title = "DMs only", summary = "Instagram becomes a messaging app: every page except Direct is redirected to your inbox.",
+            kicks = listOf(Kick("^/(?!direct/|accounts/|challenge|two_factor|auth_platform|api/|login|oauth)", "/direct/inbox/")),
+        ),
+        Filter(
+            id = "ig_autoplay", network = INSTAGRAM,
+            title = "Autoplay off", summary = "Videos only play when you tap them.",
+            noAutoplay = true,
+        ),
+    )
+
+    // ------------------------------------------------------------------ YouTube
+    private val youtube = listOf(
+        Filter(
+            id = "yt_shorts", network = YOUTUBE,
+            title = "Hide Shorts", summary = "Shorts shelves, the Shorts tab and Shorts in search are gone. A Shorts link opens as a normal video.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "ytm-reel-shelf-renderer", "ytm-rich-section-renderer:has(ytm-reel-shelf-renderer)",
+                "ytm-shorts-lockup-view-model", "ytm-shorts-lockup-view-model-v2", "ytm-reel-item-renderer",
+                "a[href^=\"/shorts/\"]", "a[href^=\"/shorts\"]",
+                "ytm-pivot-bar-item-renderer:has(.pivot-shorts)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Shorts\"])",
+                "ytm-rich-item-renderer:has(a[href^=\"/shorts/\"])",
+                "ytm-video-with-context-renderer:has(a[href^=\"/shorts/\"])",
+                "ytm-compact-video-renderer:has(a[href^=\"/shorts/\"])",
+                "ytm-item-section-renderer:has(> lazy-list > ytm-reel-shelf-renderer)",
+                "ytm-chip-cloud-chip-renderer:has([aria-label=\"Shorts\"])",
+                "yt-tab-shape[tab-title=\"Shorts\"]", "tp-yt-paper-tab:has([tab-title=\"Shorts\"])",
+                "grid-shelf-view-model:has(a[href^=\"/shorts/\"])", "ytm-shorts-shelf",
+                "ytm-rich-grid-slim-media:has(a[href^=\"/shorts/\"])",
+            ),
+            kicks = listOf(Kick("^/shorts/([A-Za-z0-9_-]+)", "/watch?v=$1"), Kick("^/shorts/?$", "/")),
+        ),
+        Filter(
+            id = "yt_comments", network = YOUTUBE,
+            title = "Hide comments", summary = "No comment section under videos.",
+            hide = listOf(
+                "ytm-comment-section-renderer", "ytm-comments-entry-point-header-renderer",
+                "ytm-item-section-renderer[section-identifier=\"comments-entry-point\"]",
+                "ytm-item-section-renderer[section-identifier=\"comment-item-section\"]",
+                "ytm-engagement-panel[engagement-panel-id*=\"comments\"]",
+                "ytm-engagement-panel-section-list-renderer[target-id*=\"comments\"]",
+                "#comments", "ytm-comments-simplebox-renderer", "ytm-comment-replies-renderer",
+            ),
+        ),
+        Filter(
+            id = "yt_ads", network = YOUTUBE,
+            title = "Hide ads", summary = "Promoted videos are hidden and video ads are skipped.",
+            defaultOn = true,
+            hide = listOf(
+                "ytm-promoted-video-renderer", "ytm-promoted-sparkles-web-renderer",
+                "ytm-promoted-sparkles-text-search-renderer", "ytm-promoted-sparkles-text-landscape-renderer",
+                "ytm-companion-ad-renderer", "ytm-ad-slot-renderer", "ytm-rich-item-renderer:has(ytm-ad-slot-renderer)",
+                "ytm-item-section-renderer:has(> lazy-list > ytm-ad-slot-renderer)",
+                ".ytp-ad-overlay-container", ".ytp-ad-text-overlay", "ytm-masthead-ad", "ytm-mealbar-promo-renderer",
+                "ytm-statement-banner-renderer", "ytm-brand-video-singleton-renderer", "ytm-brand-video-shelf-renderer",
+                "ytm-in-feed-ad-layout-renderer", "ytm-banner-promo-renderer", "ytm-rich-item-renderer:has(ad-slot-renderer)",
+                "ad-slot-renderer", "ytm-rich-item-renderer:has(ytm-promoted-video-renderer)",
+            ),
+            js = """
+                var sk = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button, button[class*="skip-ad"]');
+                if (sk) { try { sk.click(); } catch (e) {} }
+                var p = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+                if (p) { var v = p.querySelector('video'); if (v && isFinite(v.duration) && v.duration > 0) { try { v.currentTime = v.duration; } catch (e) {} } }
+            """.trimIndent(),
+        ),
+        Filter(
+            id = "yt_home", network = YOUTUBE,
+            title = "Hide home feed", summary = "The recommended-videos home page is replaced by Subscriptions (or Library if that is hidden too).",
+            hide = listOf("ytm-pivot-bar-item-renderer:has(.pivot-home)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Home\"])"),
+            // The kick target is filled in by FilterScript depending on yt_subscriptions.
+        ),
+        Filter(
+            id = "yt_subscriptions", network = YOUTUBE,
+            title = "Hide subscriptions feed", summary = "The Subscriptions tab and page are gone; you watch what you search for.",
+            hide = listOf("ytm-pivot-bar-item-renderer:has(.pivot-subs)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Subscriptions\"])"),
+        ),
+        Filter(
+            id = "yt_related", network = YOUTUBE,
+            title = "Hide recommendations under videos", summary = "No 'up next' list or end-screen suggestions while watching.",
+            hide = listOf(
+                "ytm-item-section-renderer[section-identifier=\"related-items\"]",
+                "ytm-item-section-renderer[section-identifier=\"related-items-chips\"]",
+                ".ytp-endscreen-content", ".ytp-ce-element", ".ytp-suggestion-set", "ytm-watch-next-feed",
+            ),
+        ),
+        Filter(
+            id = "yt_autonext", network = YOUTUBE,
+            title = "Stop autoplay of the next video", summary = "Keeps the 'autoplay next' switch off.",
+            js = """
+                var t = document.querySelector('ytm-autonav-toggle-button-renderer button[aria-pressed="true"], .ytm-autonav-toggle-button-container[aria-pressed="true"], .ytp-autonav-toggle-button[aria-checked="true"]');
+                if (t) { try { t.click(); } catch (e) {} }
+            """.trimIndent(),
+        ),
+    )
+
+    // ------------------------------------------------------------------ Facebook
+    private val facebook = listOf(
+        Filter(
+            id = "fb_watch", network = FACEBOOK,
+            title = "Hide Watch", summary = "The Video/Watch tab and page.",
+            defaultOn = true,
+            hide = listOf(
+                "a[href^=\"/watch\"]", "a[aria-label=\"Video\"]", "a[aria-label=\"Watch\"]",
+                "div[role=\"button\"][aria-label=\"Video\"]", "div[aria-label=\"Video\"][role=\"tab\"]",
+            ),
+            kicks = listOf(Kick("^/watch", "/")),
+        ),
+        Filter(
+            id = "fb_reels", network = FACEBOOK,
+            title = "Hide Reels in the feed", summary = "Reels, Reels shelves and the Reels tab are removed.",
+            defaultOn = true,
+            hide = listOf(
+                "a[href^=\"/reel/\"]", "a[href^=\"/reels/\"]", "a[aria-label=\"Reels\"]",
+                "div[role=\"button\"][aria-label=\"Reels\"]", "div[aria-label=\"Reels\"][role=\"tab\"]",
+            ),
+            cards = listOf("a[href^=\"/reel/\"]", "a[href^=\"/reels/\"]", "a[href*=\"/reels/\"]"),
+            texts = listOf("Reels and short videos", "Suggested Reels", "Reels"),
+            kicks = listOf(Kick("^/reels?(/|$)", "/")),
+        ),
+        Filter(
+            id = "fb_stories", network = FACEBOOK,
+            title = "Hide Stories", summary = "The stories row and story pages.",
+            hide = listOf("a[href^=\"/stories/\"]", "[aria-label=\"Stories\"]", "[aria-label=\"Stories tray\"]", "div[data-pagelet=\"Stories\"]"),
+            texts = listOf("Create story", "Create Story", "Your story"),
+            js = """
+                document.querySelectorAll('a[href^="/stories/"]').forEach(function (a) {
+                  if (a.closest('[data-blf="1"]')) return;
+                  var c = a.closest('ul') || a.closest('[role="list"]');
+                  if (c && c.offsetHeight < window.innerHeight * 0.6) B.hide(c);
+                });
+            """.trimIndent(),
+            kicks = listOf(Kick("^/stories", "/")),
+        ),
+        Filter(
+            id = "fb_suggestions", network = FACEBOOK,
+            title = "Hide suggestions", summary = "'People you may know', suggested groups/pages and 'Suggested for you' posts.",
+            defaultOn = true,
+            texts = listOf(
+                "Suggested for you", "People you may know", "People You May Know", "Suggested groups", "Suggested Groups",
+                "Suggested pages", "Suggested Pages", "Groups you may like", "Pages you may like", "Recommended for you",
+                "Suggested Reels", "Reels and short videos", "Friend suggestions", "Suggested videos",
+            ),
+        ),
+        Filter(
+            id = "fb_ads", network = FACEBOOK,
+            title = "Hide ads", summary = "Sponsored posts are removed from the feed.",
+            defaultOn = true,
+            texts = SPONSORED,
+            cards = listOf("a[href*=\"/ads/about\"]", "[aria-label=\"Sponsored\"]", "a[href*=\"ad_id=\"]"),
+        ),
+        Filter(
+            id = "fb_marketplace", network = FACEBOOK,
+            title = "Hide Marketplace", summary = "The Marketplace tab and page.",
+            defaultOn = true,
+            hide = listOf("a[href^=\"/marketplace\"]", "a[aria-label=\"Marketplace\"]", "div[role=\"button\"][aria-label=\"Marketplace\"]"),
+            kicks = listOf(Kick("^/marketplace", "/")),
+        ),
+        Filter(
+            id = "fb_notifications", network = FACEBOOK,
+            title = "Hide notifications", summary = "The notifications bell and page.",
+            hide = listOf("a[href^=\"/notifications\"]", "a[aria-label=\"Notifications\"]", "div[role=\"button\"][aria-label=\"Notifications\"]"),
+            kicks = listOf(Kick("^/notifications", "/")),
+        ),
+        Filter(
+            id = "fb_autoplay", network = FACEBOOK,
+            title = "Autoplay off", summary = "Videos only play when you tap them.",
+            noAutoplay = true,
+        ),
+    )
+
+    val all: List<Filter> = instagram + youtube + facebook
+
+    fun forNetwork(network: Network): List<Filter> = all.filter { it.network == network }
+
+    fun byId(id: String): Filter? = all.firstOrNull { it.id == id }
+}

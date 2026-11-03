@@ -1,0 +1,8 @@
+<resources>
+    <color name="brand">#1E8E5A</color>
+    <color name="brand_dark">#166B44</color>
+    <color name="brand_container">#D6F2E3</color>
+    <color name="on_brand_container">#0C3B25</color>
+    <color name="icon_bg">#1E8E5A</color>
+    <color name="icon_fg">#FFFFFF</color>
+</resources>

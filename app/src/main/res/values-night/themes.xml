@@ -1,0 +1,16 @@
+<resources>
+    <style name="Theme.BackLife" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#5FD39A</item>
+        <item name="colorPrimaryContainer">#1F4D36</item>
+        <item name="colorOnPrimaryContainer">#C9F0DB</item>
+        <item name="android:statusBarColor">?attr/colorSurface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">?attr/colorSurface</item>
+    </style>
+
+    <style name="Theme.BackLife.WithActionBar" parent="Theme.Material3.DayNight">
+        <item name="colorPrimary">#5FD39A</item>
+        <item name="colorPrimaryContainer">#1F4D36</item>
+        <item name="colorOnPrimaryContainer">#C9F0DB</item>
+    </style>
+</resources>

@@ -1,0 +1,40 @@
+package com.backlife.feed
+
+/** A social network tab. Each one is a WebView pointed at the network's mobile website. */
+enum class Network(
+    val id: String,
+    val label: String,
+    val homeUrl: String,
+    /** Hosts allowed to load inside the tab; anything else opens in the system browser. */
+    val hosts: List<String>,
+) {
+    INSTAGRAM(
+        "instagram", "Instagram", "https://www.instagram.com/",
+        listOf("instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fbsbx.com"),
+    ),
+    YOUTUBE(
+        "youtube", "YouTube", "https://m.youtube.com/",
+        listOf(
+            "youtube.com", "youtu.be", "youtube-nocookie.com", "google.com", "googlevideo.com",
+            "ggpht.com", "ytimg.com", "googleusercontent.com", "gstatic.com", "googleapis.com",
+        ),
+    ),
+    FACEBOOK(
+        "facebook", "Facebook", "https://m.facebook.com/",
+        listOf("facebook.com", "fb.com", "fbcdn.net", "fbsbx.com", "messenger.com", "fb.watch"),
+    ),
+    MESSENGER(
+        "messenger", "Messages", "https://m.facebook.com/messages/",
+        listOf("facebook.com", "fb.com", "fbcdn.net", "fbsbx.com", "messenger.com"),
+    );
+
+    fun allowsHost(host: String?): Boolean {
+        if (host.isNullOrEmpty()) return false
+        val h = host.lowercase()
+        return hosts.any { h == it || h.endsWith(".$it") }
+    }
+
+    companion object {
+        fun byId(id: String?): Network? = entries.firstOrNull { it.id == id }
+    }
+}
