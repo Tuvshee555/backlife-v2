@@ -16,12 +16,19 @@ Updates install over the old version; your logins and settings stay.
 
 ## What you get
 
-| Tab | Filters |
+No-scroll mode is built in and locked:
+
+| Tab | What you get |
 | --- | --- |
-| Instagram | Reels tab (always), Reels in feed, AI posts, Stories, likes & comments, notifications, Explore, ads, suggestions + no infinite scroll, DMs only, autoplay off |
-| YouTube | Shorts (always; a Shorts link opens as a normal video), comments, ads (promoted + skipped), home feed, subscriptions, recommendations under videos, autoplay-next |
-| Facebook | Watch, Reels in feed, Stories, suggestions, ads, Marketplace, notifications, autoplay off |
-| Messages | Your Messenger inbox (facebook.com/messages) with the Facebook filters applied |
+| Instagram | **Messages only.** Opens in your inbox; home, explore, profiles and shared posts bounce back to it. |
+| YouTube | **Search + You only.** Opens on the You page (history, playlists, saved). Home, Subscriptions, Shorts and Trending redirect to You. No "up next", no end screens, no autoplay-next. |
+| Facebook | **Search only.** The home feed is walled off and can't scroll. Watch, Reels, Stories, Marketplace, groups feed, memories redirect away. Pages, groups and profiles you search for still open. |
+| Messages | Your Messenger inbox (messenger.com, desktop mode) |
+
+Optional filters on top: Instagram (Reels in feed, AI posts, Stories, likes & comments,
+notifications, Explore, ads, suggestions, autoplay off), YouTube (comments, ads, recommendations,
+autoplay-next), Facebook (Watch, Reels, Stories, suggestions, ads, Marketplace, notifications,
+autoplay off).
 
 Plus: daily time limit per tab (blocked until midnight), passcode for settings, strict
 schedule (a time block during which nothing can be loosened), hardcore mode (settings frozen;

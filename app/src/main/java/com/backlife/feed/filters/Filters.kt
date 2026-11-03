@@ -33,6 +33,19 @@ object Filters {
             texts = listOf("Use the app", "Open app", "Open the app", "Get the app", "Install app", "Open Instagram", "Get Instagram"),
         ),
         Filter(
+            id = "ig_dms_only", network = INSTAGRAM,
+            title = "Messages only", summary = "Instagram is a messaging app: every page except Direct bounces back to your inbox. No feed, no explore, no profiles.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "a[href=\"/\"]", "a[href=\"/explore/\"]", "a[href=\"/explore/search/\"]", "a[href^=\"/reels\"]",
+                "a:has(> svg[aria-label=\"Home\"])", "a:has(> svg[aria-label=\"Search\"])", "a:has(> svg[aria-label=\"Explore\"])",
+                "a:has(> svg[aria-label=\"Reels\"])", "a:has(> svg[aria-label=\"New post\"])",
+                "div[role=\"button\"]:has(> svg[aria-label=\"New post\"])", "div[role=\"button\"]:has(> svg[aria-label=\"Home\"])",
+                "svg[aria-label=\"New post\"]", "svg[aria-label=\"Home\"]",
+            ),
+            kicks = listOf(Kick("^/(?!direct/|accounts/|challenge|two_factor|auth_platform|api/|login|oauth|session/|logout|privacy|terms|legal)", "/direct/inbox/")),
+        ),
+        Filter(
             id = "ig_reels_tab", network = INSTAGRAM,
             title = "Hide Reels tab", summary = "The Reels button and the Reels page are gone.",
             defaultOn = true, alwaysOn = true,
@@ -144,11 +157,6 @@ object Filters {
             endTexts = listOf("Suggested posts", "Publicaciones sugeridas", "Publications suggérées", "Vorgeschlagene Beiträge", "You're all caught up", "Estás al día"),
         ),
         Filter(
-            id = "ig_dms_only", network = INSTAGRAM,
-            title = "DMs only", summary = "Instagram becomes a messaging app: every page except Direct is redirected to your inbox.",
-            kicks = listOf(Kick("^/(?!direct/|accounts/|challenge|two_factor|auth_platform|api/|login|oauth)", "/direct/inbox/")),
-        ),
-        Filter(
             id = "ig_autoplay", network = INSTAGRAM,
             title = "Autoplay off", summary = "Videos only play when you tap them.",
             noAutoplay = true,
@@ -186,7 +194,31 @@ object Filters {
                 "grid-shelf-view-model:has(a[href^=\"/shorts/\"])", "ytm-shorts-shelf",
                 "ytm-rich-grid-slim-media:has(a[href^=\"/shorts/\"])",
             ),
-            kicks = listOf(Kick("^/shorts/([A-Za-z0-9_-]+)", "/watch?v=$1"), Kick("^/shorts/?$", "/")),
+            kicks = listOf(Kick("^/shorts/([A-Za-z0-9_-]+)", "/watch?v=$1"), Kick("^/shorts/?$", "/feed/you")),
+        ),
+        Filter(
+            id = "yt_you_only", network = YOUTUBE,
+            title = "Search and You only", summary = "No Home, no Subscriptions, no Trending. You get the You page (history, playlists, saved), search, and the videos you open.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf(
+                "ytm-pivot-bar-item-renderer:has(.pivot-home)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Home\"])",
+                "ytm-pivot-bar-item-renderer:has(.pivot-subs)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Subscriptions\"])",
+                "ytm-pivot-bar-item-renderer:has(.pivot-shorts)", "ytm-pivot-bar-item-renderer:has([aria-label=\"Shorts\"])",
+                "a[href=\"/\"]", "a[href=\"/feed/subscriptions\"]", "a[href=\"/feed/trending\"]", "a[href=\"/feed/explore\"]",
+                "ytm-item-section-renderer[section-identifier=\"related-items\"]",
+                "ytm-item-section-renderer[section-identifier=\"related-items-chips\"]",
+                ".ytp-endscreen-content", ".ytp-ce-element", ".ytp-suggestion-set", "ytm-watch-next-feed",
+            ),
+            kicks = listOf(
+                Kick(
+                    "^/(?!feed/you|feed/library|feed/history|feed/playlists|feed/downloads|feed/channels|feed/storefront|playlist|watch|results|channel/|c/|user/|@|signin|logout|account|select_site|oops|premium|paid_memberships|sw\\.js|youtubei|api/|embed|redirect|post/|hashtag|source|upload|create|live_chat|supported_browsers|t/|howyoutubeworks|error)",
+                    "/feed/you",
+                ),
+            ),
+            js = """
+                var t = document.querySelector('ytm-autonav-toggle-button-renderer button[aria-pressed="true"], .ytm-autonav-toggle-button-container[aria-pressed="true"], .ytp-autonav-toggle-button[aria-checked="true"]');
+                if (t) { try { t.click(); } catch (e) {} }
+            """.trimIndent(),
         ),
         Filter(
             id = "yt_comments", network = YOUTUBE,
@@ -265,6 +297,42 @@ object Filters {
                 "Get Facebook for Android and browse faster.", "Get Facebook for Android", "Open Facebook",
                 "Use the app", "Open app", "Get Messenger", "Open Messenger", "Install app",
             ),
+        ),
+        Filter(
+            id = "fb_search_only", network = FACEBOOK,
+            title = "Search only", summary = "The home feed is covered by a wall and can't scroll. Watch, Reels, Stories, Marketplace, the groups feed and memories bounce away. Search works, and so do the pages, groups and profiles you search for.",
+            defaultOn = true, alwaysOn = true,
+            hide = listOf("a[aria-label=\"Home\"]", "div[role=\"button\"][aria-label=\"Home\"]", "a[href=\"/\"]", "a[href^=\"/?ref=\"]", "a[href=\"/home.php\"]"),
+            kicks = listOf(
+                Kick("^/(watch|reels?|stories|marketplace|gaming|videos|memories|dating|groups/feed|groups/discover|groups/joins|groups/?(\\?.*)?$|friends/?(\\?.*)?$|friends/suggestions|events/?(\\?.*)?$|events/discovery|saved/?(\\?.*)?$)", "/search/"),
+            ),
+            js = """
+                var home = /^\/(home\.php)?$/.test(location.pathname);
+                var wall = document.getElementById('__blf_wall');
+                if (!home) {
+                  if (wall) { wall.remove(); document.documentElement.style.removeProperty('overflow'); if (document.body) document.body.style.removeProperty('overflow'); }
+                  return;
+                }
+                document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+                if (document.body) document.body.style.setProperty('overflow', 'hidden', 'important');
+                if (wall || !document.body) return;
+                var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                wall = document.createElement('div');
+                wall.id = '__blf_wall';
+                wall.setAttribute('style', 'position:fixed;left:0;right:0;top:0;bottom:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px;box-sizing:border-box;text-align:center;font-family:system-ui,sans-serif;background:' + (dark ? '#0f1114' : '#f5f6f7') + ';color:' + (dark ? '#e7e9ec' : '#1c1e21'));
+                function btn(label, href) {
+                  var a = document.createElement('a'); a.textContent = label; a.href = href;
+                  a.setAttribute('style', 'display:block;width:100%;max-width:320px;padding:14px;border-radius:12px;text-decoration:none;font-size:17px;font-weight:600;background:#1e8e5a;color:#fff');
+                  return a;
+                }
+                var h = document.createElement('div'); h.textContent = 'No feed here.'; h.setAttribute('style', 'font-size:26px;font-weight:700;margin-bottom:4px');
+                var p = document.createElement('div'); p.textContent = 'Search for what you came for.'; p.setAttribute('style', 'font-size:15px;opacity:.7;margin-bottom:12px');
+                wall.appendChild(h); wall.appendChild(p);
+                wall.appendChild(btn('Search', '/search/'));
+                wall.appendChild(btn('Menu', '/bookmarks/'));
+                wall.appendChild(btn('My profile', '/me/'));
+                document.body.appendChild(wall);
+            """.trimIndent(),
         ),
         Filter(
             id = "fb_watch", network = FACEBOOK,

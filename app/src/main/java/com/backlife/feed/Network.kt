@@ -14,11 +14,11 @@ enum class Network(
     val desktop: Boolean = false,
 ) {
     INSTAGRAM(
-        "instagram", "Instagram", "https://www.instagram.com/",
+        "instagram", "Instagram", "https://www.instagram.com/direct/inbox/",
         listOf("instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fbsbx.com"),
     ),
     YOUTUBE(
-        "youtube", "YouTube", "https://m.youtube.com/",
+        "youtube", "YouTube", "https://m.youtube.com/feed/you",
         listOf(
             "youtube.com", "youtu.be", "youtube-nocookie.com", "google.com", "googlevideo.com",
             "ggpht.com", "ytimg.com", "googleusercontent.com", "gstatic.com", "googleapis.com",
