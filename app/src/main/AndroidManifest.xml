@@ -10,6 +10,12 @@
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- The real apps the blocker watches (lets us read their version and open Instagram's inbox). -->
+    <queries>
+        <package android:name="com.instagram.android" />
+        <package android:name="com.google.android.youtube" />
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -44,6 +50,25 @@
             android:exported="false"
             android:label="@string/stats"
             android:parentActivityName=".ui.SettingsActivity" />
+
+        <activity
+            android:name=".ui.BlockerActivity"
+            android:exported="false"
+            android:label="@string/blocker_title"
+            android:parentActivityName=".MainActivity" />
+
+        <service
+            android:name=".blocker.BlockerService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/blocker_service" />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

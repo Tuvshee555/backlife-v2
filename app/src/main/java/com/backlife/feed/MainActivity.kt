@@ -1,5 +1,6 @@
 package com.backlife.feed
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.View
@@ -9,7 +10,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.backlife.feed.databinding.ActivityMainBinding
+import com.backlife.feed.blocker.BlockerService
 import com.backlife.feed.prefs.Prefs
+import com.backlife.feed.ui.BlockerActivity
 import com.backlife.feed.ui.Edge
 import com.backlife.feed.web.NetworkFragment
 
@@ -29,10 +32,12 @@ class MainActivity : AppCompatActivity() {
         Edge.pad(b.content)
 
         // Locked build: only Instagram (messages) and YouTube (search + You). No settings screen.
+        // "Blocker" opens the status page of the real-app blocker; it has nothing to switch off.
         b.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.nav_instagram -> { showTab(Network.INSTAGRAM); true }
                 R.id.nav_youtube -> { showTab(Network.YOUTUBE); true }
+                R.id.nav_blocker -> { startActivity(Intent(this, BlockerActivity::class.java)); false }
                 else -> false
             }
         }
@@ -50,6 +55,12 @@ class MainActivity : AppCompatActivity() {
         val start = Network.byId(Prefs.lastTab).takeIf { it == Network.YOUTUBE } ?: Network.INSTAGRAM
         if (savedInstanceState != null) showTab(start) // fragments were restored; re-select the saved tab
         b.bottomNav.selectedItemId = menuIdFor(start)
+
+        // Point out the real-app blocker once, the first time it is available and still off.
+        if (savedInstanceState == null && !Prefs.sp.getBoolean("blocker_intro_shown", false) && !BlockerService.isEnabled(this)) {
+            Prefs.sp.edit().putBoolean("blocker_intro_shown", true).apply()
+            startActivity(Intent(this, BlockerActivity::class.java))
+        }
     }
 
     private fun menuIdFor(n: Network) = when (n) {

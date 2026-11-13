@@ -8,6 +8,22 @@
     <string name="tab_facebook">Facebook</string>
     <string name="tab_messenger">Messages</string>
     <string name="tab_settings">Settings</string>
+    <string name="tab_blocker">Blocker</string>
+
+    <string name="blocker_title">Real-app blocker</string>
+    <string name="blocker_service_summary">Blocks feeds inside Instagram and YouTube</string>
+    <string name="blocker_service_description">BackLife Feed watches which screen is open in the Instagram and YouTube apps. When a feed opens (Instagram home, Reels, Explore; YouTube Home, Shorts, Subscriptions) it leaves that screen for you. It reads the screen layout only on this phone and sends nothing anywhere.</string>
+    <string name="blocker_open_accessibility">Open accessibility settings</string>
+    <string name="blocker_open_app_info">Open app info</string>
+    <string name="blocker_steps">1. Tap \"Open accessibility settings\", then Downloaded apps (or Installed services) → BackLife Feed → turn it on.\n\n2. If the switch is greyed out or says \"Restricted setting\": tap \"Open app info\", then the ⋮ menu at the top right → \"Allow restricted settings\", and try step 1 again.\n\n3. On Xiaomi / Redmi: in app info, turn Autostart on and set Battery saver to \"No restrictions\". Otherwise the phone stops the blocker after a while.</string>
+    <string name="blocker_what_title">What it does</string>
+    <string name="blocker_what_body">Instagram: Home, Reels and Search jump to your messages. A reel someone sends you plays, but swiping to the next one closes it.\n\nYouTube: Home, Shorts and Subscriptions jump to You. The Shorts player closes.\n\nIt can\'t hide buttons inside those apps. You may see a feed for a moment before it leaves.</string>
+    <string name="blocker_diag_title">Report for tuning</string>
+    <string name="blocker_diag_body">If something isn\'t blocked, or the wrong thing is, capture that screen and share the report. It contains the screen layout (button names, which tab is selected) and what the blocker did. Other text on screen is replaced by its length. Don\'t capture inside a chat.</string>
+    <string name="blocker_capture">Capture a screen in 8 seconds</string>
+    <string name="blocker_share">Share report</string>
+    <string name="blocker_copy">Copy report</string>
+    <string name="blocker_clear">Clear report</string>
 
     <string name="limit_title">Time\'s up for %1$s today</string>
     <string name="limit_body">You set a daily limit of %1$d minutes. It resets at midnight.</string>

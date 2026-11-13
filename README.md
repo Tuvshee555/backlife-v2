@@ -34,6 +34,24 @@ Plus: daily time limit per tab (blocked until midnight), passcode for settings, 
 schedule (a time block during which nothing can be loosened), hardcore mode (settings frozen;
 turning it off takes 24 h), usage stats and a streak, dark mode.
 
+## Real-app blocker
+
+The Blocker tab turns on an accessibility service that works inside the real Instagram and
+YouTube apps, so you keep notifications and the full apps:
+
+- **Instagram:** Home, Reels and Search jump to Messages. A reel sent in a chat plays, but
+  swiping to the next one closes it (and it closes after 3 minutes regardless).
+- **YouTube:** Home, Shorts and Subscriptions jump to You. The Shorts player closes.
+
+It can only leave a screen, not hide buttons, so a feed may flash before it bounces. Setup:
+Accessibility settings -> BackLife Feed -> on. A sideloaded app may first need App info -> menu
+-> "Allow restricted settings". On Xiaomi/Redmi also enable Autostart and remove battery
+restrictions.
+
+The detection rules live in `blocker/BlockerService.kt` and depend on view ids inside those
+apps, which change between app versions. The Blocker tab can capture a screen and share a
+report (layout and decisions, on-screen text masked) for fixing them.
+
 ## Known limits
 
 - No push notifications: the websites don't deliver them inside an embedded browser.
