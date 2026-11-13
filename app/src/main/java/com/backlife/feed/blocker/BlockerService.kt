@@ -4,12 +4,18 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -53,26 +59,39 @@ class BlockerService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
+        clearCovers()
         Diag.log("service unbound")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         instance = null
+        clearCovers()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        clearCovers()
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg != IG && pkg != YT) return
-        if (pkg == IG && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        val pkg = event.packageName?.toString()
+        if (pkg == packageName) return // our own cover windows
+        if (pkg != IG && pkg != YT) {
+            // Other apps matter only as "the user left": the covers must come down.
+            val t = event.eventType
+            if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
+            if (covers.isEmpty()) return
+        } else if (pkg == IG && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             try { onInstagramScroll(event) } catch (e: Exception) { Diag.log("scroll failed: $e") }
         }
-        // Throttle, don't debounce: a playing video emits content changes non-stop.
+        scheduleCheck()
+    }
+
+    /** Throttle, don't debounce: a playing video emits content changes non-stop. */
+    private fun scheduleCheck() {
         if (!checkScheduled) {
             checkScheduled = true
             handler.postDelayed(checkRunnable, CHECK_DELAY_MS)
@@ -80,12 +99,109 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun check() {
-        val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
-        when (root.packageName?.toString()) {
+        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        when (root?.packageName?.toString()) {
             IG -> checkInstagram(root)
             YT -> checkYouTube(root)
+            else -> clearCovers() // home screen, another app, notification shade...
         }
     }
+
+    // ------------------------------------------------------------------ covers
+
+    /**
+     * A cover is a small opaque window drawn exactly over a button of the real app, in the
+     * colour of its bar. The button looks gone and taps on it land on the cover.
+     */
+    private class Cover(val view: View, val rect: Rect)
+
+    private val covers = HashMap<String, Cover>()
+    private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
+    private var watching = false
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (covers.isEmpty()) { watching = false; return }
+            // Screens can change without an event reaching us; never leave a stale cover up.
+            scheduleCheck()
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
+    private fun coverParams(r: Rect) = WindowManager.LayoutParams(
+        r.width(), r.height(),
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.OPAQUE,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        x = r.left
+        y = r.top
+        if (Build.VERSION.SDK_INT >= 30) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
+    private fun setCovers(wanted: Map<String, Rect>, color: Int) {
+        val it = covers.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key !in wanted) {
+                try { wm.removeViewImmediate(e.value.view) } catch (_: Exception) {}
+                it.remove()
+            }
+        }
+        for ((key, r) in wanted) {
+            val existing = covers[key]
+            try {
+                if (existing == null) {
+                    val v = View(this)
+                    v.setBackgroundColor(color)
+                    wm.addView(v, coverParams(r))
+                    covers[key] = Cover(v, Rect(r))
+                    Diag.log("cover + $key [${r.left},${r.top} ${r.right},${r.bottom}]")
+                } else {
+                    existing.view.setBackgroundColor(color)
+                    if (existing.rect != r) {
+                        wm.updateViewLayout(existing.view, coverParams(r))
+                        existing.rect.set(r)
+                    }
+                }
+            } catch (e: Exception) {
+                Diag.log("cover $key failed: $e")
+            }
+        }
+        if (covers.isNotEmpty() && !watching) {
+            watching = true
+            handler.postDelayed(watchdog, WATCHDOG_MS)
+        }
+    }
+
+    private fun clearCovers() {
+        if (covers.isEmpty()) return
+        for (c in covers.values) {
+            try { wm.removeViewImmediate(c.view) } catch (_: Exception) {}
+        }
+        covers.clear()
+        Diag.log("covers cleared")
+    }
+
+    /** Screen bounds of a button, or null when it is not a sane, visible bar button. */
+    private fun coverRect(n: AccessibilityNodeInfo?): Rect? {
+        if (n == null || !n.isVisibleToUser) return null
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        val screenH = resources.displayMetrics.heightPixels
+        if (r.width() <= 0 || r.height() <= 0 || r.height() > screenH / 4) return null
+        return r
+    }
+
+    private fun night(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     // ------------------------------------------------------------------ Instagram
 
@@ -109,6 +225,13 @@ class BlockerService : AccessibilityService() {
             "ig tabs=" + listOf("feed" to feed, "clips" to clips, "search" to search, "direct" to direct, "profile" to profile)
                 .joinToString(",") { (n, v) -> if (v == null) "-$n" else n } + " sel=$sel viewer=${viewer != null}",
         )
+
+        // Hide the buttons that lead to feeds: Home, Reels, Search.
+        val wanted = HashMap<String, Rect>()
+        coverRect(feed)?.let { wanted["ig:feed_tab"] = it }
+        coverRect(clips)?.let { wanted["ig:clips_tab"] = it }
+        coverRect(search)?.let { wanted["ig:search_tab"] = it }
+        setCovers(wanted, if (night()) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
 
         if (sel == "feed" || sel == "clips" || sel == "search") {
             viewerSince = 0L
@@ -197,6 +320,15 @@ class BlockerService : AccessibilityService() {
 
         val you = if (tabs.size >= 3 && youIndex >= 0) tabs[youIndex] else null
 
+        // Hide every bottom-bar button except You.
+        val wanted = HashMap<String, Rect>()
+        if (you != null) {
+            tabs.forEachIndexed { i, t ->
+                if (i != youIndex) coverRect(t)?.let { wanted["yt:tab$i"] = it }
+            }
+        }
+        setCovers(wanted, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt())
+
         if (shortsId != null) {
             act(YT, "yt:shorts($shortsId)") {
                 if (you != null && selIndex != youIndex && click(you)) "tapped ${labels[youIndex]}" else back()
@@ -270,7 +402,7 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun left(n: AccessibilityNodeInfo): Int {
-        val r = android.graphics.Rect()
+        val r = Rect()
         n.getBoundsInScreen(r)
         return r.left
     }
@@ -341,6 +473,7 @@ class BlockerService : AccessibilityService() {
         const val YT = "com.google.android.youtube"
 
         private const val CHECK_DELAY_MS = 120L
+        private const val WATCHDOG_MS = 700L
         private const val COOLDOWN_MS = 600L
         private const val LOOP_WINDOW_MS = 8_000L
         private const val LOOP_LIMIT = 7

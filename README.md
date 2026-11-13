@@ -43,7 +43,8 @@ YouTube apps, so you keep notifications and the full apps:
   swiping to the next one closes it (and it closes after 3 minutes regardless).
 - **YouTube:** Home, Shorts and Subscriptions jump to You. The Shorts player closes.
 
-It can only leave a screen, not hide buttons, so a feed may flash before it bounces. Setup:
+The buttons that lead to feeds are covered by small overlay windows in the bar colour, so they
+look gone and cannot be tapped. Setup:
 Accessibility settings -> BackLife Feed -> on. A sideloaded app may first need App info -> menu
 -> "Allow restricted settings". On Xiaomi/Redmi also enable Autostart and remove battery
 restrictions.
