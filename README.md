@@ -39,8 +39,10 @@ turning it off takes 24 h), usage stats and a streak, dark mode.
 The Blocker tab turns on an accessibility service that works inside the real Instagram and
 YouTube apps, so you keep notifications and the full apps:
 
-- **Instagram:** Home, Reels and Search jump to Messages. A reel sent in a chat plays, but
-  swiping to the next one closes it (and it closes after 3 minutes regardless).
+- **Instagram:** the Reels button is covered. Home keeps its top bar (notifications) but the
+  feed and stories are covered; Search keeps the search bar but the Explore grid is covered.
+  Search results, profiles, follow and messages work. A single reel plays, but swiping to the
+  next one closes it (and it closes after 3 minutes regardless).
 - **YouTube:** Home, Shorts and Subscriptions jump to You. The Shorts player closes.
 
 The buttons that lead to feeds are covered by small overlay windows in the bar colour, so they

@@ -46,7 +46,7 @@ object Diag {
 
     private fun show(s: CharSequence?, keep: Boolean): String = when {
         s.isNullOrEmpty() -> ""
-        keep && s.length <= 20 -> "\"$s\""
+        keep && s.length <= 32 -> "\"$s\""
         else -> "<${s.length}ch>"
     }
 

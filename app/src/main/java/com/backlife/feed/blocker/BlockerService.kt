@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import android.widget.Toast
 import com.backlife.feed.prefs.Prefs
 import java.time.LocalDate
@@ -159,7 +160,13 @@ class BlockerService : AccessibilityService() {
             val existing = covers[key]
             try {
                 if (existing == null) {
-                    val v = View(this)
+                    val label = COVER_LABELS[key]
+                    val v = if (label == null) View(this) else TextView(this).apply {
+                        text = label
+                        gravity = Gravity.CENTER
+                        textSize = 15f
+                        setTextColor(0xFF808080.toInt())
+                    }
                     v.setBackgroundColor(color)
                     wm.addView(v, coverParams(r))
                     covers[key] = Cover(v, Rect(r))
@@ -203,6 +210,74 @@ class BlockerService : AccessibilityService() {
     private fun night(): Boolean =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else (24 * resources.displayMetrics.density).toInt()
+    }
+
+    /**
+     * The area between a screen's top bar and the bottom tab bar. [anchor] is something in the
+     * top bar (the bar itself, or the search box); without one a standard bar height is assumed.
+     */
+    private fun contentRect(anchor: AccessibilityNodeInfo?, tabBarTop: Int?): Rect? {
+        tabBarTop ?: return null
+        val dm = resources.displayMetrics
+        val standardTop = statusBarHeight() + (56 * dm.density).toInt()
+        var top = standardTop
+        if (anchor != null) {
+            val r = Rect()
+            anchor.getBoundsInScreen(r)
+            // Only trust an anchor that really sits in the top part of the screen.
+            if (r.bottom > 0 && r.bottom < dm.heightPixels * 3 / 10) top = r.bottom + (6 * dm.density).toInt()
+        }
+        if (tabBarTop - top < 100) return null
+        return Rect(0, top, dm.widthPixels, tabBarTop)
+    }
+
+    /** A back arrow in the top bar: this is a page opened on top of a tab, not the tab itself. */
+    private fun hasBack(root: AccessibilityNodeInfo): Boolean {
+        if (byId(root, IG, "action_bar_button_back") != null) return true
+        val limit = resources.displayMetrics.heightPixels / 5
+        return try {
+            root.findAccessibilityNodeInfosByText("Back")?.any { n ->
+                if (!n.isVisibleToUser || !n.contentDescription?.toString().equals("Back", ignoreCase = true)) {
+                    false
+                } else {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    r.top < limit
+                }
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** A text input in the top quarter of the screen (the search box). */
+    private fun editNearTop(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val limit = resources.displayMetrics.heightPixels / 4
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var seen = 0
+        val r = Rect()
+        while (queue.isNotEmpty() && seen < 300) {
+            val n = queue.removeFirst()
+            seen++
+            if (n.isVisibleToUser && n.className?.toString()?.endsWith("EditText") == true) {
+                n.getBoundsInScreen(r)
+                if (r.top < limit) return n
+            }
+            for (i in 0 until n.childCount) {
+                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(c)
+            }
+        }
+        return null
+    }
+
+    private fun hasRealText(n: AccessibilityNodeInfo): Boolean =
+        !n.text.isNullOrEmpty() && !n.isShowingHintText
+
     // ------------------------------------------------------------------ Instagram
 
     private fun checkInstagram(root: AccessibilityNodeInfo) {
@@ -221,21 +296,44 @@ class BlockerService : AccessibilityService() {
             profile != null && selected(profile) -> "profile"
             else -> "none"
         }
+        val wanted = HashMap<String, Rect>()
+        // The Reels button is hidden. Home and Search stay: Home leads to notifications (the
+        // heart in its top bar), Search to finding people.
+        coverRect(clips)?.let { wanted["ig:clips_tab"] = it }
+
+        // On Home and Search the feed itself is covered, leaving only the top bar usable.
+        // A page pushed on top of the tab (notifications, a profile, a post) has a back arrow
+        // and is left alone. When unsure, cover: hiding too much beats showing a feed.
+        var detail = ""
+        if (viewer == null && (sel == "feed" || sel == "search")) {
+            val tabBarTop = listOf(feed, clips, search, direct, profile).mapNotNull { coverRect(it)?.top }.minOrNull()
+            val back = hasBack(root)
+            if (sel == "feed") {
+                val marker = FEED_IDS.firstOrNull { byId(root, IG, it) != null }
+                detail = " feedMarker=${marker ?: "-"} back=$back"
+                if (marker != null || !back) {
+                    val anchor = FEED_BAR_IDS.firstNotNullOfOrNull { byId(root, IG, it) }
+                    contentRect(anchor, tabBarTop)?.let { wanted["ig:feed_content"] = it }
+                }
+            } else {
+                val edit = byId(root, IG, "action_bar_search_edit_text") ?: editNearTop(root)
+                val searching = edit != null && (edit.isFocused || hasRealText(edit))
+                detail = " edit=${if (edit == null) "none" else if (edit.isFocused) "focused" else if (hasRealText(edit)) "text" else "empty"} back=$back"
+                if (!searching && !back) {
+                    contentRect(edit, tabBarTop)?.let { wanted["ig:explore_content"] = it }
+                }
+            }
+        }
+
         note(
             "ig tabs=" + listOf("feed" to feed, "clips" to clips, "search" to search, "direct" to direct, "profile" to profile)
-                .joinToString(",") { (n, v) -> if (v == null) "-$n" else n } + " sel=$sel viewer=${viewer != null}",
+                .joinToString(",") { (n, v) -> if (v == null) "-$n" else n } + " sel=$sel viewer=${viewer != null}$detail",
         )
-
-        // Hide the buttons that lead to feeds: Home, Reels, Search.
-        val wanted = HashMap<String, Rect>()
-        coverRect(feed)?.let { wanted["ig:feed_tab"] = it }
-        coverRect(clips)?.let { wanted["ig:clips_tab"] = it }
-        coverRect(search)?.let { wanted["ig:search_tab"] = it }
         setCovers(wanted, if (night()) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
 
-        if (sel == "feed" || sel == "clips" || sel == "search") {
+        if (sel == "clips") {
             viewerSince = 0L
-            act(IG, "ig:$sel->messages") { goToInstagramMessages(root, direct) }
+            act(IG, "ig:clips->messages") { goToInstagramMessages(root, direct) }
             return
         }
 
@@ -479,6 +577,18 @@ class BlockerService : AccessibilityService() {
         private const val LOOP_LIMIT = 7
         private const val VIEWER_GRACE_MS = 1_200L
         private const val VIEWER_MAX_MS = 3 * 60_000L
+
+        /** Views that only exist on Instagram's home feed. */
+        private val FEED_IDS = listOf(
+            "reels_tray_container", "title_logo", "row_feed_photo_profile_name",
+            "row_feed_button_like", "row_feed_profile_header", "main_feed_action_bar",
+        )
+        /** Candidates for the home feed's top bar, to find where the feed starts. */
+        private val FEED_BAR_IDS = listOf("main_feed_action_bar", "action_bar_container", "action_bar")
+        private val COVER_LABELS = mapOf(
+            "ig:feed_content" to "Feed hidden\nNotifications are at the top",
+            "ig:explore_content" to "Explore hidden\nUse the search bar",
+        )
 
         private val SHORTS_IDS = listOf(
             "reel_recycler", "reel_player_page_container", "reel_watch_fragment_root",
