@@ -5,19 +5,23 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.backlife.feed.prefs.Prefs
@@ -48,10 +52,10 @@ class BlockerService : AccessibilityService() {
     private var lastSignature = ""
     private var lastFallbackScanAt = 0L
 
-    // A reel opened outside the Reels tab (from a chat).
-    private var viewerSince = 0L
-    private var viewerIndex = -1
-    private val seenScrollSources = HashSet<String>()
+    // The real colour of each app's bar, read from the screen, so covers blend in.
+    private val barColors = HashMap<String, Int>()
+    private val lastSampleAt = HashMap<String, Long>()
+    private var sampling = false
 
     override fun onServiceConnected() {
         instance = this
@@ -86,8 +90,6 @@ class BlockerService : AccessibilityService() {
             val t = event.eventType
             if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
             if (covers.isEmpty()) return
-        } else if (pkg == IG && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            try { onInstagramScroll(event) } catch (e: Exception) { Diag.log("scroll failed: $e") }
         }
         scheduleCheck()
     }
@@ -150,18 +152,102 @@ class BlockerService : AccessibilityService() {
                 val content = if (barBottom < rootRect.centerY()) {
                     Rect(rootRect.left, barBottom, rootRect.right, rootRect.bottom) // tab bar at the top
                 } else {
-                    Rect(rootRect.left, statusBarHeight() + (56 * resources.displayMetrics.density).toInt(), rootRect.right, barTop)
+                    // Tab bar at the bottom: cover from right under the header (logo, search).
+                    val top = facebookHeaderBottom(root)
+                        ?: (statusBarHeight() + (48 * resources.displayMetrics.density).toInt())
+                    Rect(rootRect.left, top, rootRect.right, barTop)
                 }
                 if (content.height() > 100) wanted["fb:feed_content"] = content
             }
         }
-        setCovers(wanted, if (night()) 0xFF1C1C1D.toInt() else 0xFFFFFFFF.toInt())
+        val keptTab = tabs.entries.firstOrNull { it.key !in FB_HIDDEN_TABS && it.key != sel }?.value
+        setCovers(wanted, colorFor(FB, if (night()) 0xFF1C1C1D.toInt() else 0xFFFFFFFF.toInt(), coverRect(keptTab)))
 
         if (sel != null && sel in FB_HIDDEN_TABS) {
             act(FB, "fb:$sel->away") {
                 val target = tabs["notifications"] ?: tabs["friends"] ?: tabs["menu"]
                 if (target != null && click(target)) "tapped another tab" else back()
             }
+        }
+    }
+
+    /** Bottom edge of Facebook's header buttons (search, messenger, create). */
+    private fun facebookHeaderBottom(root: AccessibilityNodeInfo): Int? {
+        val screenH = resources.displayMetrics.heightPixels
+        var best: Int? = null
+        val r = Rect()
+        for (word in FB_HEADER_WORDS) {
+            val nodes = try { root.findAccessibilityNodeInfosByText(word) } catch (_: Exception) { null } ?: continue
+            for (n in nodes) {
+                if (!n.isVisibleToUser) continue
+                if (n.contentDescription?.toString()?.startsWith(word, ignoreCase = true) != true) continue
+                n.getBoundsInScreen(r)
+                if (r.top < screenH / 5 && r.height() in 1 until screenH / 8) best = maxOf(best ?: 0, r.bottom)
+            }
+        }
+        return best
+    }
+
+    // ------------------------------------------------------------------ bar colour
+
+    /**
+     * The colour to paint covers for [pkg]. Apps pick their own light/dark theme, so the only
+     * reliable source is the screen itself: now and then a screenshot is taken and the colour
+     * is read from the edge of a tab that is not covered ([sampleFrom]).
+     */
+    private fun colorFor(pkg: String, fallback: Int, sampleFrom: Rect?): Int {
+        val known = barColors[pkg]
+        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling) {
+            val now = SystemClock.uptimeMillis()
+            val wait = if (known == null) 1_500L else 45_000L
+            if (now - (lastSampleAt[pkg] ?: 0L) > wait) {
+                lastSampleAt[pkg] = now
+                sample(pkg, Rect(sampleFrom))
+            }
+        }
+        return known ?: fallback
+    }
+
+    @androidx.annotation.RequiresApi(30)
+    private fun sample(pkg: String, r: Rect) {
+        sampling = true
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    sampling = false
+                    try {
+                        val buffer = result.hardwareBuffer
+                        val hard = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                        val soft = hard?.copy(Bitmap.Config.ARGB_8888, false)
+                        buffer.close()
+                        if (soft != null) {
+                            // Three points on the edges of the tab, away from its icon.
+                            val points = listOf(
+                                r.left + 3 to r.bottom - 4, r.right - 3 to r.bottom - 4, r.left + 3 to r.top + r.height() / 6,
+                            ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
+                                .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
+                            val color = points.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+                            if (color != null && barColors[pkg] != color) {
+                                barColors[pkg] = color
+                                Diag.log("bar colour $pkg = #%06X".format(color and 0xFFFFFF))
+                                scheduleCheck()
+                            }
+                            soft.recycle()
+                        }
+                        hard?.recycle()
+                    } catch (e: Exception) {
+                        Diag.log("colour sample failed: $e")
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    sampling = false
+                    Diag.log("screenshot for colour failed: $errorCode")
+                }
+            })
+        } catch (e: Exception) {
+            sampling = false
+            Diag.log("screenshot for colour failed: $e")
         }
     }
 
@@ -217,13 +303,7 @@ class BlockerService : AccessibilityService() {
             val existing = covers[key]
             try {
                 if (existing == null) {
-                    val label = COVER_LABELS[key]
-                    val v = if (label == null) View(this) else TextView(this).apply {
-                        text = label
-                        gravity = Gravity.CENTER
-                        textSize = 15f
-                        setTextColor(0xFF808080.toInt())
-                    }
+                    val v = buildCover(key)
                     v.setBackgroundColor(color)
                     wm.addView(v, coverParams(r))
                     covers[key] = Cover(v, Rect(r))
@@ -243,6 +323,43 @@ class BlockerService : AccessibilityService() {
             watching = true
             handler.postDelayed(watchdog, WATCHDOG_MS)
         }
+    }
+
+    /** Small covers are plain patches; the big ones say what is hidden and may carry a button. */
+    private fun buildCover(key: String): View {
+        val label = COVER_LABELS[key] ?: return View(this)
+        val d = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        box.addView(TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 15f
+            setTextColor(0xFF808080.toInt())
+        })
+        if (key == "ig:feed_content") {
+            val button = TextView(this).apply {
+                text = "Notifications"
+                textSize = 16f
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding((28 * d).toInt(), (12 * d).toInt(), (28 * d).toInt(), (12 * d).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 24 * d
+                    setColor(0xFF1E8E5A.toInt())
+                }
+                setOnClickListener {
+                    try { openInstagramNotifications(true) } catch (e: Exception) { Diag.log("notifications failed: $e") }
+                }
+            }
+            box.addView(
+                button,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = (20 * d).toInt() },
+            )
+        }
+        return box
     }
 
     private fun clearCovers() {
@@ -343,7 +460,6 @@ class BlockerService : AccessibilityService() {
         val search = byId(root, IG, "search_tab")
         val direct = byId(root, IG, "direct_tab")
         val profile = byId(root, IG, "profile_tab")
-        val viewer = byId(root, IG, "clips_viewer_view_pager") ?: byId(root, IG, "clips_video_container")
 
         val sel = when {
             feed != null && selected(feed) -> "feed"
@@ -353,14 +469,20 @@ class BlockerService : AccessibilityService() {
             profile != null && selected(profile) -> "profile"
             else -> "none"
         }
+        // The full-screen reel player. Its pager id is unmistakable; the looser ids also occur
+        // inside feeds, so they only count where there is no feed (a chat, or no tab bar).
+        val viewer = byId(root, IG, "clips_viewer_view_pager")
+            ?: if (sel == "none" || sel == "direct") REEL_PLAYER_IDS.firstNotNullOfOrNull { byId(root, IG, it) } else null
         val wanted = HashMap<String, Rect>()
-        // The Reels button is hidden. Home and Search stay: Home leads to notifications (the
-        // heart in its top bar), Search to finding people.
+        // The Reels button is hidden. Home and Search stay: Home leads to notifications,
+        // Search to finding people.
         coverRect(clips)?.let { wanted["ig:clips_tab"] = it }
 
-        // On Home and Search the feed itself is covered, leaving only the top bar usable.
-        // A page pushed on top of the tab (notifications, a profile, a post) has a back arrow
-        // and is left alone. When unsure, cover: hiding too much beats showing a feed.
+        // On Home the whole feed is covered, top bar included (it scrolls away and lets the
+        // feed peek through); the cover carries its own Notifications button instead. On Search
+        // the Explore grid is covered below the search bar. A page pushed on top of a tab
+        // (notifications, a profile, a post) has a back arrow and is left alone. When unsure,
+        // cover: hiding too much beats showing a feed.
         var detail = ""
         if (viewer == null && (sel == "feed" || sel == "search")) {
             val tabBarTop = listOf(feed, clips, search, direct, profile).mapNotNull { coverRect(it)?.top }.minOrNull()
@@ -368,9 +490,11 @@ class BlockerService : AccessibilityService() {
             if (sel == "feed") {
                 val marker = FEED_IDS.firstOrNull { byId(root, IG, it) != null }
                 detail = " feedMarker=${marker ?: "-"} back=$back"
-                if (marker != null || !back) {
-                    val anchor = FEED_BAR_IDS.firstNotNullOfOrNull { byId(root, IG, it) }
-                    contentRect(anchor, tabBarTop)?.let { wanted["ig:feed_content"] = it }
+                if (!back && tabBarTop != null) {
+                    val top = statusBarHeight()
+                    if (tabBarTop - top > 100) {
+                        wanted["ig:feed_content"] = Rect(0, top, resources.displayMetrics.widthPixels, tabBarTop)
+                    }
                 }
             } else {
                 val edit = byId(root, IG, "action_bar_search_edit_text") ?: editNearTop(root)
@@ -386,27 +510,66 @@ class BlockerService : AccessibilityService() {
             "ig tabs=" + listOf("feed" to feed, "clips" to clips, "search" to search, "direct" to direct, "profile" to profile)
                 .joinToString(",") { (n, v) -> if (v == null) "-$n" else n } + " sel=$sel viewer=${viewer != null}$detail",
         )
-        setCovers(wanted, if (night()) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+        val keptTab = listOf("direct" to direct, "profile" to profile, "search" to search, "feed" to feed)
+            .firstOrNull { (name, node) -> node != null && name != sel }?.second
+        setCovers(wanted, colorFor(IG, if (night()) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), coverRect(keptTab)))
 
         if (sel == "clips") {
-            viewerSince = 0L
             act(IG, "ig:clips->messages") { goToInstagramMessages(root, direct) }
             return
         }
 
-        if (viewer != null) {
-            val now = SystemClock.uptimeMillis()
-            if (viewerSince == 0L) {
-                viewerSince = now
-                viewerIndex = -1
-                seenScrollSources.clear()
-                Diag.log("ig reel viewer opened outside the Reels tab")
-            } else if (now - viewerSince > VIEWER_MAX_MS) {
-                viewerSince = 0L
-                act(IG, "ig:viewer-timeout") { back() }
+        // No reels at all: the full-screen reel player closes wherever it was opened from,
+        // including reels sent in a chat.
+        if (viewer != null) act(IG, "ig:reel-player") { back() }
+    }
+
+    /**
+     * The Notifications button on the Home cover. Instagram's own heart button sits in a top
+     * bar that is covered (and often scrolled away), so it is pressed on the user's behalf.
+     */
+    private fun openInstagramNotifications(retry: Boolean) {
+        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        if (root?.packageName?.toString() != IG) return
+        val limit = resources.displayMetrics.heightPixels / 4
+        val r = Rect()
+        var heart: AccessibilityNodeInfo? = null
+        var matched = ""
+        for (word in listOf("Notifications", "Activity")) {
+            val nodes = try { root.findAccessibilityNodeInfosByText(word) } catch (_: Exception) { null } ?: continue
+            for (n in nodes) {
+                val label = (n.contentDescription ?: n.text)?.toString()?.trim() ?: continue
+                if (!label.startsWith(word, ignoreCase = true)) continue
+                n.getBoundsInScreen(r)
+                if (r.top >= limit) continue // the heart lives in the top bar
+                heart = n
+                matched = "\"$label\" #${n.viewIdResourceName?.substringAfter(":id/") ?: "-"}"
+                break
             }
-        } else {
-            viewerSince = 0L
+            if (heart != null) break
+        }
+        if (heart != null && click(heart)) {
+            Diag.log("ig notifications: tapped $matched")
+            return
+        }
+        if (retry) {
+            // Tapping Home while on Home scrolls the feed to the top and brings the bar back.
+            byId(root, IG, "feed_tab")?.let { click(it) }
+            handler.postDelayed({
+                try { openInstagramNotifications(false) } catch (e: Exception) { Diag.log("notifications failed: $e") }
+            }, 800)
+            return
+        }
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/accounts/activity/"))
+                    .setPackage(IG)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            Diag.log("ig notifications: no heart button found, opened activity link")
+        } catch (e: Exception) {
+            Diag.log("ig notifications: no heart button found, link failed: $e")
+            Toast.makeText(this, "BackLife: couldn't open notifications. Send a report from the Blocker tab.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -423,29 +586,6 @@ class BlockerService : AccessibilityService() {
         } catch (_: Exception) {
         }
         return back()
-    }
-
-    /** Swiping to the next reel in a viewer opened from a chat closes the viewer. */
-    private fun onInstagramScroll(event: AccessibilityEvent) {
-        if (viewerSince == 0L) return
-        val src = try { event.source } catch (_: Exception) { null } ?: return
-        val id = src.viewIdResourceName?.substringAfter(":id/") ?: "(no id) ${src.className}"
-        if (seenScrollSources.add(id)) Diag.log("ig scroll source while viewer open: $id")
-        if (id != "clips_viewer_view_pager") return
-
-        val idx = event.fromIndex
-        val now = SystemClock.uptimeMillis()
-        if (now - viewerSince < VIEWER_GRACE_MS) {
-            if (idx >= 0) viewerIndex = idx
-            return
-        }
-        val deltaMoved = Build.VERSION.SDK_INT >= 28 && event.scrollDeltaY != 0
-        val indexMoved = idx >= 0 && viewerIndex >= 0 && idx != viewerIndex
-        if (viewerIndex < 0 && idx >= 0) viewerIndex = idx
-        if (deltaMoved || indexMoved) {
-            viewerSince = 0L
-            act(IG, "ig:viewer-swipe") { back() }
-        }
     }
 
     // ------------------------------------------------------------------ YouTube
@@ -482,7 +622,7 @@ class BlockerService : AccessibilityService() {
                 if (i != youIndex) coverRect(t)?.let { wanted["yt:tab$i"] = it }
             }
         }
-        setCovers(wanted, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt())
+        setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
 
         if (shortsId != null) {
             act(YT, "yt:shorts($shortsId)") {
@@ -636,18 +776,18 @@ class BlockerService : AccessibilityService() {
         private const val COOLDOWN_MS = 600L
         private const val LOOP_WINDOW_MS = 8_000L
         private const val LOOP_LIMIT = 7
-        private const val VIEWER_GRACE_MS = 1_200L
-        private const val VIEWER_MAX_MS = 3 * 60_000L
+
+        /** Instagram's full-screen reel player. */
+        private val REEL_PLAYER_IDS = listOf("clips_video_container", "clips_viewer_container", "clips_swipe_refresh_container")
+        private val FB_HEADER_WORDS = listOf("Search", "Messaging", "Messenger", "Create")
 
         /** Views that only exist on Instagram's home feed. */
         private val FEED_IDS = listOf(
             "reels_tray_container", "title_logo", "row_feed_photo_profile_name",
             "row_feed_button_like", "row_feed_profile_header", "main_feed_action_bar",
         )
-        /** Candidates for the home feed's top bar, to find where the feed starts. */
-        private val FEED_BAR_IDS = listOf("main_feed_action_bar", "action_bar_container", "action_bar")
         private val COVER_LABELS = mapOf(
-            "ig:feed_content" to "Feed hidden\nNotifications are at the top",
+            "ig:feed_content" to "Feed hidden",
             "ig:explore_content" to "Explore hidden\nUse the search bar",
             "fb:feed_content" to "Feed hidden\nSearch is at the top",
         )
