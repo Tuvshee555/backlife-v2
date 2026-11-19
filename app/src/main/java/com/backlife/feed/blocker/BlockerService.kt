@@ -304,12 +304,12 @@ class BlockerService : AccessibilityService() {
             try {
                 if (existing == null) {
                     val v = buildCover(key)
-                    v.setBackgroundColor(color)
+                    paintCover(v, color)
                     wm.addView(v, coverParams(r))
                     covers[key] = Cover(v, Rect(r))
                     Diag.log("cover + $key [${r.left},${r.top} ${r.right},${r.bottom}]")
                 } else {
-                    existing.view.setBackgroundColor(color)
+                    paintCover(existing.view, color)
                     if (existing.rect != r) {
                         wm.updateViewLayout(existing.view, coverParams(r))
                         existing.rect.set(r)
@@ -334,21 +334,18 @@ class BlockerService : AccessibilityService() {
             gravity = Gravity.CENTER
         }
         box.addView(TextView(this).apply {
+            tag = "label"
             text = label
             gravity = Gravity.CENTER
-            textSize = 15f
-            setTextColor(0xFF808080.toInt())
+            textSize = 14f
+            setLineSpacing(0f, 1.25f)
         })
         if (key == "ig:feed_content") {
             val button = TextView(this).apply {
+                tag = "button"
                 text = "Notifications"
-                textSize = 16f
-                setTextColor(0xFFFFFFFF.toInt())
-                setPadding((28 * d).toInt(), (12 * d).toInt(), (28 * d).toInt(), (12 * d).toInt())
-                background = GradientDrawable().apply {
-                    cornerRadius = 24 * d
-                    setColor(0xFF1E8E5A.toInt())
-                }
+                textSize = 15f
+                setPadding((26 * d).toInt(), (11 * d).toInt(), (26 * d).toInt(), (11 * d).toInt())
                 setOnClickListener {
                     try { openInstagramNotifications(true) } catch (e: Exception) { Diag.log("notifications failed: $e") }
                 }
@@ -360,6 +357,36 @@ class BlockerService : AccessibilityService() {
             )
         }
         return box
+    }
+
+    /**
+     * Paints a cover in the app's own colour. Text and the button are tinted from that colour
+     * (quiet grey text, a soft pill button), so in light and dark themes alike the cover reads
+     * as an empty page of the app rather than a block laid over it.
+     */
+    private fun paintCover(v: View, color: Int) {
+        if (v.tag == color) return
+        v.tag = color
+        v.setBackgroundColor(color)
+        if (v !is LinearLayout) return
+        val r = (color shr 16) and 0xFF
+        val g = (color shr 8) and 0xFF
+        val b = color and 0xFF
+        val light = (r * 299 + g * 587 + b * 114) / 1000 > 140
+        val d = resources.displayMetrics.density
+        for (i in 0 until v.childCount) {
+            val child = v.getChildAt(i) as? TextView ?: continue
+            when (child.tag) {
+                "label" -> child.setTextColor(if (light) 0xFF8A8D91.toInt() else 0xFF6E7378.toInt())
+                "button" -> {
+                    child.setTextColor(if (light) 0xFF1C1E21.toInt() else 0xFFF2F3F5.toInt())
+                    child.background = GradientDrawable().apply {
+                        cornerRadius = 22 * d
+                        setColor(if (light) 0x12000000 else 0x1FFFFFFF)
+                    }
+                }
+            }
+        }
     }
 
     private fun clearCovers() {
@@ -787,9 +814,9 @@ class BlockerService : AccessibilityService() {
             "row_feed_button_like", "row_feed_profile_header", "main_feed_action_bar",
         )
         private val COVER_LABELS = mapOf(
-            "ig:feed_content" to "Feed hidden",
-            "ig:explore_content" to "Explore hidden\nUse the search bar",
-            "fb:feed_content" to "Feed hidden\nSearch is at the top",
+            "ig:feed_content" to "Nothing to scroll here",
+            "ig:explore_content" to "Nothing to scroll here\nUse the search bar",
+            "fb:feed_content" to "Nothing to scroll here\nSearch is at the top",
         )
 
         private val SHORTS_IDS = listOf(
