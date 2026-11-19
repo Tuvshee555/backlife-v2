@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -81,35 +82,117 @@ class BlockerService : AccessibilityService() {
         clearCovers()
     }
 
+    // ---- timing: react to the moment an app is opened or left, not to the next poll
+
+    /** The watched app in front at the last check, or null. */
+    private var currentPkg: String? = null
+    private var liveWanted: Map<String, Rect> = emptyMap()
+    private var liveColor = 0
+    /** Covers each app had when it was last left; put back the instant it reopens. */
+    private val lastCovers = HashMap<String, Pair<Map<String, Rect>, Int>>()
+    /** While reopening: keep the put-back covers until the app has drawn enough to be read. */
+    private var optimisticUntil = 0L
+    /** Just after leaving: the app is still animating away and must not be covered again. */
+    private var holdOffUntil = 0L
+    private var lastCheckAt = 0L
+
+    private val homePkgs: Set<String> by lazy {
+        val set = hashSetOf("com.miui.home", "com.mi.android.globallauncher")
+        try {
+            packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY,
+            )?.activityInfo?.packageName?.let { set.add(it) }
+        } catch (_: Exception) {
+        }
+        set
+    }
+
+    private fun holdingOptimistic() = SystemClock.uptimeMillis() < optimisticUntil
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString()
         if (pkg == packageName) return // our own cover windows
-        if (pkg != IG && pkg != YT && pkg != FB) {
-            // Other apps matter only as "the user left": the covers must come down.
-            val t = event.eventType
-            if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
-            if (covers.isEmpty()) return
+        val t = event.eventType
+        val now = SystemClock.uptimeMillis()
+
+        if (pkg == IG || pkg == YT || pkg == FB) {
+            // The app's window just came to the front: put its covers back right away, where
+            // they were when it was left, instead of waiting for it to finish drawing.
+            if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && currentPkg != pkg && covers.isEmpty() && now >= holdOffUntil) {
+                val last = lastCovers[pkg]
+                if (last != null && last.first.isNotEmpty()) {
+                    currentPkg = pkg
+                    optimisticUntil = now + OPTIMISTIC_MS
+                    setCovers(last.first, last.second)
+                    Diag.log("reopened $pkg: covers put back at once")
+                }
+            }
+            scheduleCheck()
+            return
         }
-        scheduleCheck()
+
+        // Other apps matter only as "the user left": the covers must come down.
+        if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
+        if (covers.isEmpty()) return
+        if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null && pkg in homePkgs) {
+            // Home screen or recents: gone this instant. The app keeps reporting itself as in
+            // front while it animates away, so ignore it for a moment.
+            optimisticUntil = 0L
+            holdOffUntil = now + HOLD_OFF_MS
+            leave()
+            handler.postDelayed({ scheduleCheck() }, HOLD_OFF_MS + 20)
+            return
+        }
+        checkNow()
     }
 
     /** Throttle, don't debounce: a playing video emits content changes non-stop. */
     private fun scheduleCheck() {
         if (!checkScheduled) {
             checkScheduled = true
-            handler.postDelayed(checkRunnable, CHECK_DELAY_MS)
+            // The first check after a quiet spell runs at once.
+            val wait = (CHECK_DELAY_MS - (SystemClock.uptimeMillis() - lastCheckAt)).coerceIn(0L, CHECK_DELAY_MS)
+            handler.postDelayed(checkRunnable, wait)
         }
     }
 
+    private fun checkNow() {
+        handler.removeCallbacks(checkRunnable)
+        checkScheduled = false
+        try { check() } catch (e: Exception) { Diag.log("check failed: $e") }
+    }
+
     private fun check() {
+        val now = SystemClock.uptimeMillis()
+        lastCheckAt = now
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
-        when (root?.packageName?.toString()) {
-            IG -> checkInstagram(root)
-            YT -> checkYouTube(root)
-            FB -> checkFacebook(root)
-            else -> clearCovers() // home screen, another app, notification shade...
+        val pkg = root?.packageName?.toString()
+        if (pkg == IG || pkg == YT || pkg == FB) {
+            if (now < holdOffUntil) return // still animating away
+            if (currentPkg != null && currentPkg != pkg) remember()
+            currentPkg = pkg
+            when (pkg) {
+                IG -> checkInstagram(root)
+                YT -> checkYouTube(root)
+                else -> checkFacebook(root)
+            }
+        } else {
+            // Home screen, another app, notification shade... unless the app we just covered
+            // is still on its way in.
+            if (!holdingOptimistic()) leave()
         }
+    }
+
+    private fun remember() {
+        val pkg = currentPkg ?: return
+        lastCovers[pkg] = HashMap(liveWanted) to liveColor
+    }
+
+    private fun leave() {
+        remember()
+        currentPkg = null
+        clearCovers()
     }
 
     // ------------------------------------------------------------------ Facebook
@@ -132,6 +215,7 @@ class BlockerService : AccessibilityService() {
         }
         if (tabs.size < 3) {
             note("fb tabs=none(${found.size} candidates)")
+            if (holdingOptimistic()) return // reopening: not drawn yet
             setCovers(emptyMap(), 0)
             return
         }
@@ -295,6 +379,8 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun setCovers(wanted: Map<String, Rect>, color: Int) {
+        liveWanted = wanted
+        liveColor = color
         val it = covers.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
@@ -504,6 +590,9 @@ class BlockerService : AccessibilityService() {
         // inside feeds, so they only count where there is no feed (a chat, or no tab bar).
         val viewer = byId(root, IG, "clips_viewer_view_pager")
             ?: if (sel == "none" || sel == "direct") REEL_PLAYER_IDS.firstNotNullOfOrNull { byId(root, IG, it) } else null
+        if (holdingOptimistic() && viewer == null && listOf(feed, clips, search, direct, profile).all { it == null }) {
+            return // reopening: not drawn yet
+        }
         val wanted = HashMap<String, Rect>()
         // The Reels button is hidden. Home and Search stay: Home leads to notifications,
         // Search to finding people.
@@ -683,6 +772,8 @@ class BlockerService : AccessibilityService() {
 
         val you = if (tabs.size >= 3 && youIndex >= 0) tabs[youIndex] else null
 
+        if (holdingOptimistic() && you == null && shortsId == null) return // reopening: not drawn yet
+
         // Hide every bottom-bar button except You.
         val wanted = HashMap<String, Rect>()
         if (you != null) {
@@ -840,7 +931,9 @@ class BlockerService : AccessibilityService() {
         private val FB_HIDDEN_TABS = setOf("reels", "video", "videos", "watch", "marketplace")
 
         private const val CHECK_DELAY_MS = 120L
-        private const val WATCHDOG_MS = 700L
+        private const val WATCHDOG_MS = 250L
+        private const val OPTIMISTIC_MS = 900L
+        private const val HOLD_OFF_MS = 450L
         private const val COOLDOWN_MS = 600L
         private const val LOOP_WINDOW_MS = 8_000L
         private const val LOOP_LIMIT = 7

@@ -20,6 +20,11 @@
         <package android:name="com.instagram.android" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.facebook.katana" />
+        <!-- To know which app is the home screen, so covers drop the instant you go there. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
 
     <application
