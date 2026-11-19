@@ -135,6 +135,12 @@ class BlockerService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
 
         if (pkg == IG || pkg == YT || pkg == FB) {
+            if (pkg == FB && t == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                fbScrolled = true
+                fbScrollSource = try { event.source } catch (_: Exception) { null }
+                // Scrolling before the tabs were ever seen: the feed was reached ahead of the cover.
+                if (!fbSeenThisVisit) fbSuspicious = true
+            }
             scheduleCheck()
             return
         }
@@ -195,11 +201,15 @@ class BlockerService : AccessibilityService() {
                 // The app has just come to the front. Put its covers back where they were when
                 // it was left, before it has even finished drawing; the checks that follow
                 // correct them if it opened on a different screen.
+                // Preferred: the saved covers of its home screen, which is where a fresh start
+                // lands and where a wrong guess costs nothing but a brief flash.
                 val last = lastCovers[pkg]
-                if (last != null && last.first.isNotEmpty() && covers.isEmpty()) {
-                    optimisticUntil = now + OPTIMISTIC_MS
-                    setCovers(last.first, last.second)
-                    Diag.log("reopened $pkg: covers put back at once")
+                val put = loadTemplate(pkg) ?: last?.takeIf { it.first.isNotEmpty() }
+                if (put != null && covers.isEmpty()) {
+                    // If it was last left on a screen without covers (a chat), let go sooner.
+                    optimisticUntil = now + if (last != null && last.first.isEmpty()) 350L else OPTIMISTIC_MS
+                    setCovers(put.first, put.second)
+                    Diag.log("opened $pkg: covers up at once")
                 }
             }
             when (pkg) {
@@ -335,6 +345,13 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun leave() {
+        if (currentPkg == FB) {
+            fbTabsSeen = false
+            fbSeenThisVisit = false
+            fbScrolled = false
+            fbSuspicious = false
+            fbRecoverTries = 0
+        }
         remember()
         currentPkg = null
         clearCovers()
@@ -360,11 +377,24 @@ class BlockerService : AccessibilityService() {
         }
         if (tabs.size < 3) {
             note("fb tabs=none(${found.size} candidates)")
+            if (fbTabsSeen) {
+                // The tabs just went away. Tapping a header button does that, and so does
+                // scrolling the Home feed, which hides Facebook's bars.
+                fbTabsSeen = false
+                if (fbScrolled && fbPrevSel == "home") fbSuspicious = true
+            }
+            if (fbSuspicious && facebookFeedEscaped(root)) return
             if (holdingOptimistic()) return // reopening: not drawn yet
             setCovers(emptyMap(), 0)
             return
         }
         val sel = tabs.entries.firstOrNull { selected(it.value) }?.key
+        fbTabsSeen = true
+        fbSeenThisVisit = true
+        fbPrevSel = sel
+        fbScrolled = false
+        fbSuspicious = false
+        fbRecoverTries = 0
         note("fb tabs=" + tabs.keys.joinToString("|") { if (it == sel) "$it*" else it })
 
         val wanted = HashMap<String, Rect>()
@@ -398,6 +428,73 @@ class BlockerService : AccessibilityService() {
                 if (target != null && click(target)) "tapped another tab" else back()
             }
         }
+    }
+
+    // What happened in Facebook since its tabs were last seen.
+    private var fbTabsSeen = false
+    private var fbSeenThisVisit = false
+    private var fbPrevSel: String? = null
+    private var fbScrolled = false
+    private var fbSuspicious = false
+    private var fbScrollSource: AccessibilityNodeInfo? = null
+    private var fbRecoverAt = 0L
+    private var fbRecoverTries = 0
+
+    /**
+     * The Home feed was scrolled before its cover was up, which hides Facebook's bars and with
+     * them everything this service recognises. Keep the feed covered and scroll it back up
+     * until the bars return. Pages opened on purpose (a back arrow, or typing) are left alone.
+     * Returns true while it is handling the situation.
+     */
+    private fun facebookFeedEscaped(root: AccessibilityNodeInfo): Boolean {
+        val typing = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null } catch (_: Exception) { false }
+        if (typing || hasBack(root)) {
+            fbSuspicious = false
+            return false
+        }
+        loadTemplate(FB)?.let { setCovers(it.first, it.second) }
+        val now = SystemClock.uptimeMillis()
+        if (now - fbRecoverAt < 300) return true
+        fbRecoverAt = now
+        fbRecoverTries++
+        when {
+            fbRecoverTries <= 8 -> {
+                val list = fbScrollSource?.takeIf { it.refresh() && it.isScrollable } ?: firstScrollable(root)
+                val ok = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+                if (fbRecoverTries == 1) {
+                    Diag.log("fb: feed scrolled before its cover -> scrolling it back (ok=$ok)")
+                    countBlock(FB)
+                }
+            }
+            fbRecoverTries == 9 -> Diag.log("fb: bars did not come back -> ${back()}")
+            else -> {
+                fbSuspicious = false
+                return false
+            }
+        }
+        scheduleCheck()
+        return true
+    }
+
+    private fun firstScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val minHeight = resources.displayMetrics.heightPixels / 3
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        val r = Rect()
+        var seen = 0
+        while (queue.isNotEmpty() && seen < 300) {
+            val n = queue.removeFirst()
+            seen++
+            if (n.isScrollable && n.isVisibleToUser) {
+                n.getBoundsInScreen(r)
+                if (r.height() > minHeight) return n
+            }
+            for (i in 0 until n.childCount) {
+                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(c)
+            }
+        }
+        return null
     }
 
     /** Bottom edge of Facebook's header buttons (search, messenger, create). */
@@ -535,6 +632,7 @@ class BlockerService : AccessibilityService() {
         val shownFor = currentPkg
         if (shownFor != null && wanted.isNotEmpty()) {
             lastShown[shownFor] = Triple(HashMap(wanted), color, SystemClock.uptimeMillis())
+            if (!holdingOptimistic()) saveTemplate(shownFor, wanted, color)
         }
         val it = covers.entries.iterator()
         while (it.hasNext()) {
@@ -672,6 +770,40 @@ class BlockerService : AccessibilityService() {
         }
     }
 
+    // ---- saved home-screen covers, kept across restarts of this service
+
+    private val templateCache = HashMap<String, String>()
+
+    /** Remember what an app's home screen needs covered, once it is seen at full size. */
+    private fun saveTemplate(pkg: String, wanted: Map<String, Rect>, color: Int) {
+        val w = resources.displayMetrics.widthPixels
+        val isHome = when (pkg) {
+            YT -> wanted.values.any { it.left == 0 }
+            else -> wanted.entries.any { it.key.endsWith("feed_content") && it.value.left == 0 && it.value.right == w }
+        }
+        if (!isHome) return
+        val text = wanted.entries.joinToString(";") { (k, r) -> "$k=${r.left},${r.top},${r.right},${r.bottom}" } + "|" + color
+        if (templateCache[pkg] == text) return
+        templateCache[pkg] = text
+        try { Prefs.sp.edit().putString("tpl:$pkg", text).apply() } catch (_: Exception) {}
+    }
+
+    private fun loadTemplate(pkg: String): Pair<Map<String, Rect>, Int>? = try {
+        val text = templateCache[pkg] ?: Prefs.sp.getString("tpl:$pkg", null)?.also { templateCache[pkg] = it }
+        if (text == null) null else {
+            val (body, color) = text.split("|")
+            val map = HashMap<String, Rect>()
+            for (part in body.split(";")) {
+                val (k, v) = part.split("=")
+                val n = v.split(",").map { it.toInt() }
+                map[k] = Rect(n[0], n[1], n[2], n[3])
+            }
+            if (map.isEmpty()) null else map to color.toInt()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun clearCovers() {
         if (covers.isEmpty()) return
         for (c in covers.values) {
@@ -783,8 +915,10 @@ class BlockerService : AccessibilityService() {
         // inside feeds, so they only count where there is no feed (a chat, or no tab bar).
         val viewer = byId(root, IG, "clips_viewer_view_pager")
             ?: if (sel == "none" || sel == "direct") REEL_PLAYER_IDS.firstNotNullOfOrNull { byId(root, IG, it) } else null
-        if (holdingOptimistic() && viewer == null && listOf(feed, clips, search, direct, profile).all { it == null }) {
-            return // reopening: not drawn yet
+        if (holdingOptimistic() && viewer == null && listOf(feed, clips, search, direct, profile).all { it == null } &&
+            byId(root, IG, "row_thread_composer_edittext") == null
+        ) {
+            return // reopening: not drawn yet (an open chat is recognised by its message box)
         }
         val wanted = HashMap<String, Rect>()
         // The Reels button is hidden. Home and Search stay: Home leads to notifications,
