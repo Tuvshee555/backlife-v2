@@ -66,6 +66,22 @@ The detection rules live in `blocker/BlockerService.kt` and depend on view ids i
 apps, which change between app versions. The Blocker tab can capture a screen and share a
 report (layout and decisions, on-screen text masked) for fixing them.
 
+## Adult content lock
+
+Turned on from the Blocker tab (needs the same `WRITE_SECURE_SETTINGS` grant as auto-repair):
+
+- **Whole phone:** Private DNS is set to a family filter (`family.adguard-dns.com`, with
+  Cloudflare and CleanBrowsing family filters as fallbacks if the network stops working).
+  Adult sites don't resolve in any browser or app; Google and Bing run with safe search.
+  The setting is written back the moment it is changed.
+- **Browsers:** the address bar is read, and pages or searches with explicit terms are closed.
+- **Lock:** while on, the screens that could remove it (this app's info page, its uninstall
+  dialog, the Private DNS setting, its accessibility switch) are closed when opened. It comes
+  off only after asking in the Blocker tab and waiting 7 days, checked against internet time.
+
+Not covered: adult content inside apps on ordinary domains (X, Reddit, Telegram), and removal
+over adb from a computer. Screen detection goes by English wording.
+
 ## Known limits
 
 - No push notifications: the websites don't deliver them inside an embedded browser.

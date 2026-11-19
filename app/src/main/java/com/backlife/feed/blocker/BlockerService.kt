@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -68,6 +69,14 @@ class BlockerService : AccessibilityService() {
         instance = this
         Heal.markWanted()
         Diag.log("service connected")
+        try {
+            contentResolver.registerContentObserver(Settings.Global.getUriFor("private_dns_mode"), false, dnsObserver)
+            contentResolver.registerContentObserver(Settings.Global.getUriFor("private_dns_specifier"), false, dnsObserver)
+        } catch (e: Exception) {
+            Diag.log("dns observer failed: $e")
+        }
+        handler.removeCallbacks(healthTick)
+        handler.postDelayed(healthTick, 5_000)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -79,6 +88,7 @@ class BlockerService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        try { contentResolver.unregisterContentObserver(dnsObserver) } catch (_: Exception) {}
         clearCovers()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -129,9 +139,19 @@ class BlockerService : AccessibilityService() {
             return
         }
 
+        // The adult lock watches browsers and the settings that could remove it.
+        val guarded = pkg != null && AdultLock.isOn() &&
+            (pkg in AdultLock.BROWSERS || pkg in AdultLock.SETTINGS_APPS || pkg in AdultLock.BYPASS_APPS)
+
         // Other apps matter only as "the user left": the covers must come down.
-        if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
-        if (covers.isEmpty()) return
+        if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (guarded) scheduleCheck()
+            return
+        }
+        if (covers.isEmpty()) {
+            if (guarded) scheduleCheck()
+            return
+        }
         if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null && pkg in homePkgs) {
             // Home screen or recents: gone this instant. The app keeps reporting itself as in
             // front while it animates away, so ignore it for a moment.
@@ -191,6 +211,114 @@ class BlockerService : AccessibilityService() {
             // Home screen, another app, notification shade... unless the app we just covered
             // is still on its way in.
             if (!holdingOptimistic()) leave()
+            if (root != null && pkg != null && AdultLock.isOn()) {
+                try { guard(root, pkg) } catch (e: Exception) { Diag.log("guard failed: $e") }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ adult lock
+
+    /** Re-applies the DNS filter the moment anything changes the Private DNS setting. */
+    private val dnsObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            AdultLock.apply(this@BlockerService)
+        }
+    }
+
+    private val healthTick = object : Runnable {
+        override fun run() {
+            AdultLock.apply(this@BlockerService)
+            AdultLock.healthCheck(this@BlockerService)
+            handler.postDelayed(this, HEALTH_MS)
+        }
+    }
+
+    private fun guard(root: AccessibilityNodeInfo, pkg: String) {
+        when {
+            pkg in AdultLock.BYPASS_APPS -> act(pkg, "adult:bypass-app") {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                "closed $pkg"
+            }
+            pkg in AdultLock.BROWSERS -> {
+                val shown = browserAddress(root, pkg) ?: return
+                if (AdultLock.isExplicit(shown)) {
+                    act(pkg, "adult:browser") {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 250)
+                        Toast.makeText(this, "Blocked", Toast.LENGTH_SHORT).show()
+                        "left page"
+                    }
+                }
+            }
+            pkg in AdultLock.SETTINGS_APPS -> {
+                val why = removalScreen(root, pkg) ?: return
+                act(pkg, "adult:settings($why)") {
+                    Toast.makeText(this, "Locked. Ask to unlock in BackLife Feed and wait.", Toast.LENGTH_LONG).show()
+                    back()
+                }
+            }
+        }
+    }
+
+    /** What the browser's address bar (or, failing that, the top of its screen) says. */
+    private fun browserAddress(root: AccessibilityNodeInfo, pkg: String): String? {
+        for (id in URL_BAR_IDS) {
+            val n = try { root.findAccessibilityNodeInfosByViewId("$pkg:id/$id")?.firstOrNull() } catch (_: Exception) { null } ?: continue
+            val t = n.text?.toString()
+            if (!t.isNullOrBlank() && !n.isShowingHintText) return t
+        }
+        // Unknown browser layout: read the text in the top quarter of the screen.
+        val limit = resources.displayMetrics.heightPixels / 4
+        val sb = StringBuilder()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        val r = Rect()
+        var seen = 0
+        while (queue.isNotEmpty() && seen < 400) {
+            val n = queue.removeFirst()
+            seen++
+            n.getBoundsInScreen(r)
+            if (r.top > limit) continue
+            val t = n.text
+            if (!t.isNullOrBlank() && n.isVisibleToUser && r.bottom <= limit && !n.isShowingHintText) sb.append(t).append(' ')
+            for (i in 0 until n.childCount) {
+                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(c)
+            }
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Is this one of the screens that could take the lock off? Returns which, or null.
+     * Goes by the words on screen, so it needs the phone in English.
+     */
+    private fun removalScreen(root: AccessibilityNodeInfo, pkg: String): String? {
+        fun texts(word: String): List<String> = try {
+            root.findAccessibilityNodeInfosByText(word)?.mapNotNull { (it.text ?: it.contentDescription)?.toString() } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        fun has(word: String) = texts(word).isNotEmpty()
+        fun exact(word: String) = texts(word).any { it.trim().equals(word, ignoreCase = true) }
+
+        // Changing Private DNS.
+        if (has("Private DNS provider hostname")) return "private-dns"
+
+        val mine = texts(APP_LABEL)
+        if (mine.isEmpty()) return null
+        // A question that names this app: "Uninstall BackLife Feed?", "Stop BackLife Feed?"...
+        if (mine.any { it.contains("uninstall", true) || it.contains("Stop $APP_LABEL", true) || it.contains("Use $APP_LABEL", true) }) {
+            return "names-this-app"
+        }
+        return when {
+            // The system's uninstall dialog shows the app's name and nothing else of ours.
+            "packageinstaller" in pkg -> "uninstall-dialog"
+            // The home screen's long-press menu.
+            pkg in homePkgs -> if (exact("Uninstall")) "launcher-menu" else null
+            // This app's info page.
+            else -> if (has("Force stop") || exact("Uninstall") && exact("Clear data")) "app-info" else null
         }
     }
 
@@ -1005,6 +1133,12 @@ class BlockerService : AccessibilityService() {
 
         private const val CHECK_DELAY_MS = 120L
         private const val WATCHDOG_MS = 250L
+        private const val HEALTH_MS = 3 * 60_000L
+        private const val APP_LABEL = "BackLife Feed"
+        private val URL_BAR_IDS = listOf(
+            "url_bar", "mozac_browser_toolbar_url_view", "url_field", "location_bar_edit_text",
+            "omnibarTextInput", "url", "search_box_text", "address_bar_text",
+        )
         private const val OPTIMISTIC_MS = 900L
         private const val HOLD_OFF_MS = 450L
         private const val COOLDOWN_MS = 600L

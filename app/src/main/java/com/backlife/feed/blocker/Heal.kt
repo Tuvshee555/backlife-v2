@@ -44,6 +44,7 @@ object Heal {
      * healthy service). Returns what was done, for the log.
      */
     fun ensure(ctx: Context): String {
+        AdultLock.apply(ctx)
         if (BlockerService.instance != null) return "running"
         val wanted = try { Prefs.sp.getBoolean(WANTED, false) } catch (_: Exception) { false }
         if (!wanted) return "never turned on"

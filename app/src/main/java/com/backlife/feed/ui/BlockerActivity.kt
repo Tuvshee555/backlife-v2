@@ -10,8 +10,10 @@ import android.provider.Settings
 import android.text.format.DateUtils
 import android.view.View
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import com.backlife.feed.blocker.AdultLock
 import com.backlife.feed.blocker.BlockerService
 import com.backlife.feed.blocker.Diag
 import com.backlife.feed.blocker.Heal
@@ -72,6 +74,11 @@ class BlockerActivity : AppCompatActivity() {
                 toast("Too large to copy. Use Share instead.")
             }
         }
+        b.btnAdult.setOnClickListener { onAdultButton() }
+        b.btnAdultCancel.setOnClickListener {
+            AdultLock.cancelUnlock()
+            render()
+        }
         b.btnClear.setOnClickListener {
             Diag.clear()
             render()
@@ -115,6 +122,100 @@ class BlockerActivity : AppCompatActivity() {
         b.steps.visibility = setup
         b.counts.text = "Blocked today: Instagram ${BlockerService.blockedToday(BlockerService.IG)} · YouTube ${BlockerService.blockedToday(BlockerService.YT)} · Facebook ${BlockerService.blockedToday(BlockerService.FB)}"
         b.captureStatus.text = "Captures in the report: ${Diag.dumpCount()}"
+        renderAdult()
+    }
+
+    // ------------------------------------------------------------------ adult content lock
+
+    private fun renderAdult() {
+        val on = AdultLock.isOn()
+        val at = AdultLock.unlockAt()
+        val now = System.currentTimeMillis()
+        b.btnAdultCancel.visibility = if (on && at > 0) View.VISIBLE else View.GONE
+        when {
+            !AdultLock.canEnforce(this) -> {
+                b.adultStatus.text = "Off. It needs the same one-time permission as auto-repair. Run this from the PC, then come back:\n" +
+                    "platform-tools\\adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
+                b.btnAdult.text = "Turn on adult content lock"
+                b.btnAdult.isEnabled = false
+            }
+            !on -> {
+                b.adultStatus.text = "Off. When on: adult sites are blocked in every browser and app, safe search is forced, " +
+                    "explicit searches are closed, and it can't be switched off on this phone without a 7-day wait."
+                b.btnAdult.text = "Turn on adult content lock"
+                b.btnAdult.isEnabled = true
+            }
+            at == 0L -> {
+                b.adultStatus.text = "On. Filter: ${AdultLock.provider()}. To switch it off you have to ask and then wait 7 days."
+                b.btnAdult.text = "Ask to unlock (7-day wait)"
+                b.btnAdult.isEnabled = true
+            }
+            now < at -> {
+                b.adultStatus.text = "On. Unlock requested: possible ${DateUtils.getRelativeTimeSpanString(at, now, DateUtils.HOUR_IN_MILLIS)}. " +
+                    "The lock stays fully on until then."
+                b.btnAdult.text = "Waiting…"
+                b.btnAdult.isEnabled = false
+            }
+            else -> {
+                b.adultStatus.text = "On. The wait is over. You can unlock now, or cancel the request and keep it."
+                b.btnAdult.text = "Unlock now"
+                b.btnAdult.isEnabled = true
+            }
+        }
+        if (on) {
+            b.adultCheck.text = "Checking the filter…"
+            Thread {
+                val works = AdultLock.filterWorks()
+                runOnUiThread {
+                    if (!isFinishing) b.adultCheck.text = when (works) {
+                        true -> "Filter check: adult sites are blocked ✓"
+                        false -> "Filter check: NOT blocking right now ✗ (a VPN or another DNS may be in the way)"
+                        null -> "Filter check: no internet, couldn't test"
+                    }
+                }
+            }.start()
+        } else {
+            b.adultCheck.text = ""
+        }
+    }
+
+    private fun onAdultButton() {
+        val on = AdultLock.isOn()
+        val at = AdultLock.unlockAt()
+        when {
+            !on -> AlertDialog.Builder(this)
+                .setTitle("Turn on the adult content lock?")
+                .setMessage(
+                    "Adult sites will be blocked across the phone and safe search forced.\n\n" +
+                        "Once on, this phone can't switch it off, change the DNS setting, or uninstall this app without " +
+                        "asking here and waiting 7 days. Your computer can still remove the app.",
+                )
+                .setPositiveButton("Turn on") { _, _ ->
+                    if (!AdultLock.enable(this)) toast("Couldn't turn it on: the permission is missing.")
+                    render()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            at == 0L -> AlertDialog.Builder(this)
+                .setTitle("Ask to unlock?")
+                .setMessage("The lock stays on for 7 more days. After that you can switch it off here. You can cancel the request any time.")
+                .setPositiveButton("Start the 7-day wait") { _, _ ->
+                    AdultLock.requestUnlock()
+                    render()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            else -> {
+                b.btnAdult.isEnabled = false
+                Thread {
+                    val msg = AdultLock.tryUnlock(applicationContext)
+                    runOnUiThread {
+                        toast(msg)
+                        if (!isFinishing) render()
+                    }
+                }.start()
+            }
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

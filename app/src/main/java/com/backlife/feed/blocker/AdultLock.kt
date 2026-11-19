@@ -1,0 +1,225 @@
+package com.backlife.feed.blocker
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.provider.Settings
+import com.backlife.feed.prefs.Prefs
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
+
+/**
+ * The adult-content lock.
+ *
+ * Layer 1, the whole phone: Android's Private DNS is pointed at a family filter, so adult
+ * sites do not resolve in any browser or app, and Google/Bing run with safe search forced.
+ * The app writes that setting itself (needs WRITE_SECURE_SETTINGS, granted once over adb)
+ * and writes it back whenever it is changed.
+ *
+ * Layer 2, browsers: [BlockerService] reads the address bar and leaves pages and searches
+ * with explicit terms, which also covers a browser using its own DNS.
+ *
+ * Layer 3, the lock: while it is on, the screens that could remove it (this app's info page,
+ * its uninstall dialog, the Private DNS setting, its accessibility switch) are closed as soon
+ * as they open. It comes off only through [requestUnlock] and a seven-day wait, checked
+ * against the time on the internet, not the phone's clock.
+ */
+object AdultLock {
+    /** Family filters reachable as Private DNS. The first is used; the others are fallbacks. */
+    val PROVIDERS = listOf(
+        "family.adguard-dns.com", // adult sites, safe search on Google/Bing, moderate YouTube
+        "family.cloudflare-dns.com",
+        "family-filter-dns.cleanbrowsing.org",
+    )
+    const val WAIT_MS = 7L * 24 * 60 * 60 * 1000
+
+    private const val ON = "al_on"
+    private const val PROVIDER = "al_provider"
+    private const val UNLOCK_AT = "al_unlock_at"
+    private const val PREV_MODE = "al_prev_mode"
+    private const val PREV_SPEC = "al_prev_spec"
+
+    private const val DNS_MODE = "private_dns_mode"
+    private const val DNS_SPEC = "private_dns_specifier"
+
+    fun isOn(): Boolean = try { Prefs.sp.getBoolean(ON, false) } catch (_: Exception) { false }
+    fun canEnforce(ctx: Context): Boolean = Heal.canRepair(ctx)
+    fun provider(): String = PROVIDERS[(try { Prefs.sp.getInt(PROVIDER, 0) } catch (_: Exception) { 0 }).mod(PROVIDERS.size)]
+    fun unlockAt(): Long = try { Prefs.sp.getLong(UNLOCK_AT, 0L) } catch (_: Exception) { 0L }
+
+    fun enable(ctx: Context): Boolean {
+        if (!canEnforce(ctx)) return false
+        val cr = ctx.contentResolver
+        Prefs.sp.edit()
+            .putString(PREV_MODE, Settings.Global.getString(cr, DNS_MODE))
+            .putString(PREV_SPEC, Settings.Global.getString(cr, DNS_SPEC))
+            .putBoolean(ON, true)
+            .putLong(UNLOCK_AT, 0L)
+            .apply()
+        Diag.log("adult lock: turned on")
+        apply(ctx)
+        return true
+    }
+
+    /** Make sure the phone's DNS is the family filter. Cheap; safe to call often. */
+    fun apply(ctx: Context) {
+        if (!isOn() || !canEnforce(ctx)) return
+        try {
+            val cr = ctx.contentResolver
+            val want = provider()
+            val mode = Settings.Global.getString(cr, DNS_MODE)
+            val spec = Settings.Global.getString(cr, DNS_SPEC)
+            if (mode != "hostname" || spec != want) {
+                Settings.Global.putString(cr, DNS_SPEC, want)
+                Settings.Global.putString(cr, DNS_MODE, "hostname")
+                Diag.log("adult lock: DNS was mode=$mode host=$spec, set back to $want")
+            }
+        } catch (e: Exception) {
+            Diag.log("adult lock: could not set DNS: $e")
+        }
+    }
+
+    /**
+     * With a fixed DNS host, the phone has no internet at all if that host is unreachable.
+     * Called every few minutes: when the network is connected but not working twice in a
+     * row, move on to the next family filter. It never switches to an unfiltered one.
+     */
+    private var badChecks = 0
+    fun healthCheck(ctx: Context) {
+        if (!isOn() || !canEnforce(ctx)) return
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return) ?: return
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                badChecks = 0
+                return
+            }
+            if (++badChecks >= 2) {
+                badChecks = 0
+                val next = (Prefs.sp.getInt(PROVIDER, 0) + 1).mod(PROVIDERS.size)
+                Prefs.sp.edit().putInt(PROVIDER, next).apply()
+                Diag.log("adult lock: network not working with the current filter, switching to ${PROVIDERS[next]}")
+                apply(ctx)
+            }
+        } catch (e: Exception) {
+            Diag.log("adult lock: health check failed: $e")
+        }
+    }
+
+    // ------------------------------------------------------------------ unlocking
+
+    fun requestUnlock() {
+        Prefs.sp.edit().putLong(UNLOCK_AT, System.currentTimeMillis() + WAIT_MS).apply()
+        Diag.log("adult lock: unlock requested")
+    }
+
+    fun cancelUnlock() {
+        Prefs.sp.edit().putLong(UNLOCK_AT, 0L).apply()
+        Diag.log("adult lock: unlock request cancelled")
+    }
+
+    /**
+     * Turns the lock off if the wait is over according to the internet's clock. Blocking:
+     * call from a background thread. Returns a sentence for the user.
+     */
+    fun tryUnlock(ctx: Context): String {
+        val at = unlockAt()
+        if (!isOn()) return "The lock is already off."
+        if (at == 0L) return "Ask to unlock first."
+        val now = networkTime() ?: return "Couldn't check the time online. Connect to the internet and try again."
+        if (now < at) return "Not yet. The wait isn't over."
+        val prevMode = Prefs.sp.getString(PREV_MODE, null)
+        val prevSpec = Prefs.sp.getString(PREV_SPEC, null)
+        Prefs.sp.edit().putBoolean(ON, false).putLong(UNLOCK_AT, 0L).apply()
+        try {
+            val cr = ctx.contentResolver
+            Settings.Global.putString(cr, DNS_MODE, if (prevMode == null || prevMode == "hostname" && prevSpec == null) "opportunistic" else prevMode)
+            Settings.Global.putString(cr, DNS_SPEC, prevSpec)
+        } catch (_: Exception) {
+        }
+        Diag.log("adult lock: turned off after the wait")
+        return "The lock is off."
+    }
+
+    /** The current time as web servers report it, so changing the phone's clock doesn't help. */
+    private fun networkTime(): Long? {
+        for (host in listOf("https://www.google.com", "https://www.cloudflare.com", "https://www.microsoft.com")) {
+            try {
+                val c = URL(host).openConnection() as HttpURLConnection
+                c.requestMethod = "HEAD"
+                c.connectTimeout = 6000
+                c.readTimeout = 6000
+                c.instanceFollowRedirects = false
+                c.connect()
+                val date = c.date
+                c.disconnect()
+                if (date > 0) return date
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    /**
+     * Looks up a well-known adult site. Blocking: call from a background thread.
+     * true = the filter answered (blocked), false = it resolved normally, null = no network.
+     */
+    fun filterWorks(): Boolean? = try {
+        val addrs = InetAddress.getAllByName("pornhub.com")
+        addrs.all { a ->
+            val ip = a.hostAddress ?: ""
+            a.isAnyLocalAddress || a.isLoopbackAddress || ip.startsWith("94.140.14.") || ip.startsWith("94.140.15.") || ip.startsWith("185.228.")
+        }
+    } catch (_: java.net.UnknownHostException) {
+        // Some filters answer "no such site". Tell that apart from having no internet at all.
+        try { InetAddress.getAllByName("example.com"); true } catch (_: Exception) { null }
+    } catch (_: Exception) {
+        null
+    }
+
+    // ------------------------------------------------------------------ what counts as explicit
+
+    /** Anywhere in an address or search: site names and unmistakable terms. */
+    private val SUBSTRINGS = listOf(
+        "porn", "xxx", "xvideos", "xnxx", "xhamster", "redtube", "youporn", "spankbang", "eporner", "tube8",
+        "youjizz", "brazzers", "onlyfans", "fansly", "chaturbate", "stripchat", "bongacams", "cam4.", "myfreecams",
+        "livejasmin", "rule34", "nhentai", "hanime", "hentai", "e621", "motherless", "tnaflix", "beeg.com",
+        "thumbzilla", "erome", "fapello", "coomer", "nsfw", "milf", "blowjob", "handjob", "cumshot", "creampie",
+        "gangbang", "deepthroat", "threesome", "upskirt", "camgirl", "masturbat", "bdsm", "hookup", "sexvid",
+        "sextube", "sexcam", "nudes", "naked",
+    )
+
+    /** Only as whole words, so "Essex" or "analysis" don't count. */
+    private val WORDS = setOf(
+        "sex", "sexy", "sexo", "nude", "nudity", "boobs", "tits", "pussy", "dick", "cock", "anal", "cum", "fuck",
+        "fucking", "fap", "orgasm", "erotic", "erotica", "stripper", "fetish", "slut", "whore", "horny", "ecchi",
+        "lewd", "playboy", "penthouse", "kink", "topless",
+    )
+
+    private val SPLIT = Regex("[^a-z0-9]+")
+
+    fun isExplicit(raw: String): Boolean {
+        val t = raw.lowercase()
+        if (SUBSTRINGS.any { it in t }) return true
+        return t.split(SPLIT).any { it in WORDS }
+    }
+
+    /** Browsers whose address bar is watched. */
+    val BROWSERS = setOf(
+        "com.android.chrome", "com.chrome.beta", "com.mi.globalbrowser", "com.android.browser", "org.mozilla.firefox",
+        "org.mozilla.focus", "com.microsoft.emmx", "com.opera.browser", "com.opera.mini.native", "com.brave.browser",
+        "com.duckduckgo.mobile.android", "com.sec.android.app.sbrowser", "com.vivaldi.browser", "com.kiwibrowser.browser",
+        "com.UCMobile.intl", "com.yandex.browser", "com.google.android.googlequicksearchbox",
+    )
+
+    /** Apps that exist to get around filters; closed outright while the lock is on. */
+    val BYPASS_APPS = setOf("org.torproject.torbrowser", "org.torproject.android", "com.opera.browser.vpn")
+
+    /** Where the settings that could remove the lock live. */
+    val SETTINGS_APPS = setOf(
+        "com.android.settings", "com.miui.securitycenter", "com.google.android.packageinstaller",
+        "com.android.packageinstaller", "com.miui.packageinstaller", "com.miui.home", "com.mi.android.globallauncher",
+    )
+}

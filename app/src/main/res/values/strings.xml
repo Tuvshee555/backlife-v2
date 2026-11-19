@@ -16,6 +16,8 @@
     <string name="blocker_open_accessibility">Open accessibility settings</string>
     <string name="blocker_open_app_info">Open app info</string>
     <string name="blocker_steps">1. Tap \"Open accessibility settings\", then Downloaded apps (or Installed services) → BackLife Feed → turn it on.\n\n2. If the switch is greyed out or says \"Restricted setting\": tap \"Open app info\", then the ⋮ menu at the top right → \"Allow restricted settings\", and try step 1 again.\n\n3. On Xiaomi / Redmi: in app info, turn Autostart on and set Battery saver to \"No restrictions\". Otherwise the phone stops the blocker after a while.</string>
+    <string name="adult_title">Adult content lock</string>
+    <string name="adult_cancel">Cancel the unlock request</string>
     <string name="blocker_what_title">What it does</string>
     <string name="blocker_what_body">Instagram: the Reels button is gone. Home is covered completely, with a Notifications button on the cover. Search shows only the search bar; the Explore grid is covered. Profiles, follow and messages work. Reels never play: the reel player closes itself, even for reels sent in a chat.\n\nYouTube: Home, Shorts and Subscriptions jump to You. The Shorts player closes.\n\nFacebook: the Reels, Video and Marketplace tabs are gone. On Home the feed is covered; search, friends, notifications and profiles work.\n\nThe buttons that lead to feeds are covered, so they look gone and can\'t be tapped. If a feed opens some other way, you may see it for a moment before it leaves.</string>
     <string name="blocker_diag_title">Report for tuning</string>
