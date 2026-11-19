@@ -161,7 +161,7 @@ class BlockerService : AccessibilityService() {
             }
         }
         val keptTab = tabs.entries.firstOrNull { it.key !in FB_HIDDEN_TABS && it.key != sel }?.value
-        setCovers(wanted, colorFor(FB, if (night()) 0xFF1C1C1D.toInt() else 0xFFFFFFFF.toInt(), coverRect(keptTab)))
+        setCovers(wanted, colorFor(FB, 0xFFFFFFFF.toInt(), coverRect(keptTab)))
 
         if (sel != null && sel in FB_HIDDEN_TABS) {
             act(FB, "fb:$sel->away") {
@@ -219,6 +219,9 @@ class BlockerService : AccessibilityService() {
                         val buffer = result.hardwareBuffer
                         val hard = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                         val soft = hard?.copy(Bitmap.Config.ARGB_8888, false)
+                        if (soft == null) {
+                            Diag.log("colour sample: no bitmap (format=${buffer.format} ${buffer.width}x${buffer.height} wrapped=${hard != null})")
+                        }
                         buffer.close()
                         if (soft != null) {
                             // Three points on the edges of the tab, away from its icon.
@@ -227,6 +230,7 @@ class BlockerService : AccessibilityService() {
                             ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
                                 .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
                             val color = points.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+                            if (color == null) Diag.log("colour sample: no points inside ${soft.width}x${soft.height} for $r")
                             if (color != null && barColors[pkg] != color) {
                                 barColors[pkg] = color
                                 Diag.log("bar colour $pkg = #%06X".format(color and 0xFFFFFF))
@@ -539,7 +543,7 @@ class BlockerService : AccessibilityService() {
         )
         val keptTab = listOf("direct" to direct, "profile" to profile, "search" to search, "feed" to feed)
             .firstOrNull { (name, node) -> node != null && name != sel }?.second
-        setCovers(wanted, colorFor(IG, if (night()) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), coverRect(keptTab)))
+        setCovers(wanted, colorFor(IG, if (night()) 0xFF0C0F14.toInt() else 0xFFFFFFFF.toInt(), coverRect(keptTab)))
 
         if (sel == "clips") {
             act(IG, "ig:clips->messages") { goToInstagramMessages(root, direct) }
@@ -554,14 +558,15 @@ class BlockerService : AccessibilityService() {
     /**
      * The Notifications button on the Home cover. Instagram's own heart button sits in a top
      * bar that is covered (and often scrolled away), so it is pressed on the user's behalf.
+     * It never leaves Instagram: if the heart can't be found, it says so.
      */
-    private fun openInstagramNotifications(retry: Boolean) {
+    private fun openInstagramNotifications(firstTry: Boolean) {
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         if (root?.packageName?.toString() != IG) return
+
+        // 1. A button that names itself.
         val limit = resources.displayMetrics.heightPixels / 4
         val r = Rect()
-        var heart: AccessibilityNodeInfo? = null
-        var matched = ""
         for (word in listOf("Notifications", "Activity")) {
             val nodes = try { root.findAccessibilityNodeInfosByText(word) } catch (_: Exception) { null } ?: continue
             for (n in nodes) {
@@ -569,35 +574,71 @@ class BlockerService : AccessibilityService() {
                 if (!label.startsWith(word, ignoreCase = true)) continue
                 n.getBoundsInScreen(r)
                 if (r.top >= limit) continue // the heart lives in the top bar
-                heart = n
-                matched = "\"$label\" #${n.viewIdResourceName?.substringAfter(":id/") ?: "-"}"
-                break
+                if (click(n)) {
+                    Diag.log("ig notifications: tapped ${describe(n)}")
+                    return
+                }
             }
-            if (heart != null) break
         }
-        if (heart != null && click(heart)) {
-            Diag.log("ig notifications: tapped $matched")
-            return
-        }
-        if (retry) {
-            // Tapping Home while on Home scrolls the feed to the top and brings the bar back.
+
+        // 2. Tapping Home while on Home scrolls the feed to the top and brings the bar back.
+        //    Only then is it certain that what sits in the top strip is the bar.
+        if (firstTry) {
             byId(root, IG, "feed_tab")?.let { click(it) }
             handler.postDelayed({
                 try { openInstagramNotifications(false) } catch (e: Exception) { Diag.log("notifications failed: $e") }
-            }, 800)
+            }, 900)
             return
         }
-        try {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/accounts/activity/"))
-                    .setPackage(IG)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            Diag.log("ig notifications: no heart button found, opened activity link")
-        } catch (e: Exception) {
-            Diag.log("ig notifications: no heart button found, link failed: $e")
-            Toast.makeText(this, "BackLife: couldn't open notifications. Send a report from the Blocker tab.", Toast.LENGTH_LONG).show()
+
+        // 3. By position: the buttons of the top bar. The heart is the one whose name hints
+        //    at it, otherwise the right-most.
+        val buttons = topBarButtons(root)
+        Diag.log("ig top bar buttons: " + (buttons.joinToString(" | ") { describe(it) }.ifEmpty { "none" }))
+        val heart = buttons.firstOrNull { b ->
+            val l = (label(b) + " " + (b.viewIdResourceName ?: "")).lowercase()
+            HEART_HINTS.any { it in l }
+        } ?: buttons.maxByOrNull { b -> b.getBoundsInScreen(r); r.right }
+        if (heart != null && click(heart)) {
+            Diag.log("ig notifications: tapped by position ${describe(heart)}")
+            return
         }
+        Diag.log("ig notifications: no button found")
+        Toast.makeText(this, "BackLife: couldn't find Instagram's notifications button", Toast.LENGTH_LONG).show()
+    }
+
+    /** Clickable things in the strip right under the status bar. */
+    private fun topBarButtons(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val dm = resources.displayMetrics
+        val stripTop = statusBarHeight() - (8 * dm.density).toInt()
+        val stripBottom = statusBarHeight() + (76 * dm.density).toInt()
+        val out = ArrayList<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        val r = Rect()
+        var seen = 0
+        while (queue.isNotEmpty() && seen < 3000) {
+            val n = queue.removeFirst()
+            seen++
+            n.getBoundsInScreen(r)
+            if (r.top > stripBottom) continue // everything in here is below the bar
+            val inStrip = r.top >= stripTop && r.bottom <= stripBottom && r.height() >= (20 * dm.density).toInt()
+            if (inStrip && n.isClickable && n.isVisibleToUser && r.width() < dm.widthPixels / 2) {
+                out.add(n)
+                continue
+            }
+            for (i in 0 until n.childCount) {
+                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(c)
+            }
+        }
+        return out
+    }
+
+    private fun describe(n: AccessibilityNodeInfo): String {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        return "#${n.viewIdResourceName?.substringAfter(":id/") ?: "-"} \"${label(n).take(32)}\" [${r.left},${r.top} ${r.right},${r.bottom}]"
     }
 
     private fun goToInstagramMessages(root: AccessibilityNodeInfo, direct: AccessibilityNodeInfo?): String {
@@ -806,6 +847,7 @@ class BlockerService : AccessibilityService() {
 
         /** Instagram's full-screen reel player. */
         private val REEL_PLAYER_IDS = listOf("clips_video_container", "clips_viewer_container", "clips_swipe_refresh_container")
+        private val HEART_HINTS = listOf("notif", "activity", "news", "heart", "like")
         private val FB_HEADER_WORDS = listOf("Search", "Messaging", "Messenger", "Create")
 
         /** Views that only exist on Instagram's home feed. */

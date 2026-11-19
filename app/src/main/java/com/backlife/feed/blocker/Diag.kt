@@ -25,6 +25,9 @@ object Diag {
 
     @Synchronized
     fun log(msg: String) {
+        // Also to the system log, so it can be read from a computer:
+        //   adb logcat -d -s BackLife
+        try { android.util.Log.i("BackLife", msg) } catch (_: Throwable) {}
         lines.addLast("${clock.format(Date())} $msg")
         while (lines.size > MAX_LINES) lines.removeFirst()
     }
