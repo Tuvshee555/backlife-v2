@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -22,9 +23,12 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.backlife.feed.R
 import com.backlife.feed.prefs.Prefs
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -415,44 +419,82 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    /** Small covers are plain patches; the big ones say what is hidden and may carry a button. */
+    /** What a big cover shows. */
+    private class CoverSpec(val icon: Int, val title: String, val subtitle: String, val button: String? = null)
+
+    /**
+     * Small covers are plain patches. Big ones are laid out like an empty page of the app:
+     * an icon in a soft circle, a title, one quiet line, and for Instagram Home a button.
+     */
     private fun buildCover(key: String): View {
-        val label = COVER_LABELS[key] ?: return View(this)
+        val spec = COVER_SPECS[key] ?: return View(this)
         val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(32), 0, dp(32), dp(24))
         }
-        box.addView(TextView(this).apply {
-            tag = "label"
-            text = label
-            gravity = Gravity.CENTER
-            textSize = 14f
-            setLineSpacing(0f, 1.25f)
-        })
-        if (key == "ig:feed_content") {
+        box.addView(
+            ImageView(this).apply {
+                tag = "icon"
+                setImageDrawable(ContextCompat.getDrawable(this@BlockerService, spec.icon)?.mutate())
+                setPadding(dp(22), dp(22), dp(22), dp(22))
+            },
+            LinearLayout.LayoutParams(dp(80), dp(80)),
+        )
+        box.addView(
+            TextView(this).apply {
+                tag = "title"
+                text = spec.title
+                gravity = Gravity.CENTER
+                textSize = 19f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+            LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(20) },
+        )
+        box.addView(
+            TextView(this).apply {
+                tag = "label"
+                text = spec.subtitle
+                gravity = Gravity.CENTER
+                textSize = 14f
+                setLineSpacing(0f, 1.25f)
+            },
+            LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(6) },
+        )
+        if (spec.button != null) {
             val button = TextView(this).apply {
                 tag = "button"
-                text = "Notifications"
+                text = spec.button
                 textSize = 15f
-                setPadding((26 * d).toInt(), (11 * d).toInt(), (26 * d).toInt(), (11 * d).toInt())
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding(dp(18), dp(11), dp(22), dp(11))
+                compoundDrawablePadding = dp(8)
+                val heart = ContextCompat.getDrawable(this@BlockerService, R.drawable.ic_cover_heart)?.mutate()
+                heart?.setTint(0xFFFFFFFF.toInt())
+                heart?.setBounds(0, 0, dp(20), dp(20))
+                setCompoundDrawablesRelative(heart, null, null, null)
+                background = GradientDrawable().apply {
+                    cornerRadius = 10 * d
+                    setColor(0xFF0095F6.toInt()) // Instagram's own button blue
+                }
                 setOnClickListener {
                     try { openInstagramNotifications(true) } catch (e: Exception) { Diag.log("notifications failed: $e") }
                 }
             }
-            box.addView(
-                button,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { topMargin = (20 * d).toInt() },
-            )
+            box.addView(button, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(24) })
         }
         return box
     }
 
     /**
-     * Paints a cover in the app's own colour. Text and the button are tinted from that colour
-     * (quiet grey text, a soft pill button), so in light and dark themes alike the cover reads
-     * as an empty page of the app rather than a block laid over it.
+     * Paints a cover in the app's own colour and tints its contents from that colour, so in
+     * light and dark themes alike it reads as a page of the app rather than a block over it.
      */
     private fun paintCover(v: View, color: Int) {
         if (v.tag == color) return
@@ -463,18 +505,18 @@ class BlockerService : AccessibilityService() {
         val g = (color shr 8) and 0xFF
         val b = color and 0xFF
         val light = (r * 299 + g * 587 + b * 114) / 1000 > 140
-        val d = resources.displayMetrics.density
         for (i in 0 until v.childCount) {
-            val child = v.getChildAt(i) as? TextView ?: continue
+            val child = v.getChildAt(i)
             when (child.tag) {
-                "label" -> child.setTextColor(if (light) 0xFF8A8D91.toInt() else 0xFF6E7378.toInt())
-                "button" -> {
-                    child.setTextColor(if (light) 0xFF1C1E21.toInt() else 0xFFF2F3F5.toInt())
-                    child.background = GradientDrawable().apply {
-                        cornerRadius = 22 * d
-                        setColor(if (light) 0x12000000 else 0x1FFFFFFF)
+                "icon" -> (child as? ImageView)?.let {
+                    it.drawable?.setTint(if (light) 0xFF65676B.toInt() else 0xFFB0B3B8.toInt())
+                    it.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (light) 0x0F000000 else 0x1AFFFFFF)
                     }
                 }
+                "title" -> (child as? TextView)?.setTextColor(if (light) 0xFF1C1E21.toInt() else 0xFFF2F3F5.toInt())
+                "label" -> (child as? TextView)?.setTextColor(if (light) 0xFF65676B.toInt() else 0xFF8E9297.toInt())
             }
         }
     }
@@ -948,10 +990,10 @@ class BlockerService : AccessibilityService() {
             "reels_tray_container", "title_logo", "row_feed_photo_profile_name",
             "row_feed_button_like", "row_feed_profile_header", "main_feed_action_bar",
         )
-        private val COVER_LABELS = mapOf(
-            "ig:feed_content" to "Nothing to scroll here",
-            "ig:explore_content" to "Nothing to scroll here\nUse the search bar",
-            "fb:feed_content" to "Nothing to scroll here\nSearch is at the top",
+        private val COVER_SPECS = mapOf(
+            "ig:feed_content" to CoverSpec(R.drawable.ic_cover_heart, "Feed is off", "Nothing to scroll here.", "Notifications"),
+            "ig:explore_content" to CoverSpec(R.drawable.ic_cover_search, "Explore is off", "Use the search bar above to find people."),
+            "fb:feed_content" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Search is at the top."),
         )
 
         private val SHORTS_IDS = listOf(
