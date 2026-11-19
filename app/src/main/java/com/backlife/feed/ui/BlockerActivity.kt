@@ -7,12 +7,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import com.backlife.feed.blocker.BlockerService
 import com.backlife.feed.blocker.Diag
+import com.backlife.feed.blocker.Heal
 import com.backlife.feed.databinding.ActivityBlockerBinding
 
 /** Status and setup for the real-app blocker, plus a report to share for tuning it. */
@@ -100,10 +102,18 @@ class BlockerActivity : AppCompatActivity() {
                 b.statusBody.text = "Turn it on to block feeds inside the real Instagram and YouTube apps."
             }
         }
+        b.autoRepair.text = if (Heal.canRepair(this)) {
+            val last = Heal.lastRepair()
+            "Auto-repair: on. If the phone stops the blocker it is switched back on within 15 minutes." +
+                if (last > 0) " Repaired ${Heal.repairCount()} times, last ${DateUtils.getRelativeTimeSpanString(last)}." else ""
+        } else {
+            "Auto-repair: off. To let the app switch the blocker back on by itself, run this once from the PC:\n" +
+                "platform-tools\\adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
+        }
         val setup = if (running) View.GONE else View.VISIBLE
         b.btnEnable.visibility = setup
         b.steps.visibility = setup
-        b.counts.text = "Blocked today: Instagram ${BlockerService.blockedToday(BlockerService.IG)} · YouTube ${BlockerService.blockedToday(BlockerService.YT)}"
+        b.counts.text = "Blocked today: Instagram ${BlockerService.blockedToday(BlockerService.IG)} · YouTube ${BlockerService.blockedToday(BlockerService.YT)} · Facebook ${BlockerService.blockedToday(BlockerService.FB)}"
         b.captureStatus.text = "Captures in the report: ${Diag.dumpCount()}"
     }
 

@@ -1,7 +1,11 @@
 package com.backlife.feed
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import androidx.appcompat.app.AppCompatDelegate
+import com.backlife.feed.blocker.Diag
+import com.backlife.feed.blocker.Heal
 import com.backlife.feed.prefs.Prefs
 
 class App : Application() {
@@ -9,6 +13,14 @@ class App : Application() {
         super.onCreate()
         Prefs.init(this)
         applyTheme(Prefs.theme)
+
+        // Keep the real-app blocker alive: a check every 15 minutes, and one shortly after
+        // any start of this process (opening the app, a reboot, the periodic check itself).
+        Heal.schedule(this)
+        Handler(Looper.getMainLooper()).postDelayed({
+            val result = Heal.ensure(this)
+            if (result != "running") Diag.log("startup check: $result")
+        }, 4000)
     }
 
     companion object {

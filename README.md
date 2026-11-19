@@ -44,6 +44,17 @@ YouTube apps, so you keep notifications and the full apps:
   Search results, profiles, follow and messages work. A single reel plays, but swiping to the
   next one closes it (and it closes after 3 minutes regardless).
 - **YouTube:** Home, Shorts and Subscriptions jump to You. The Shorts player closes.
+- **Facebook:** Reels, Video and Marketplace tabs are covered; on Home the feed is covered.
+  Search, friends, notifications and profiles work. Detection goes by the tab labels
+  ("Home, tab 1 of 6"), so it needs Facebook in English.
+
+**Auto-repair.** Phones (Xiaomi especially) kill background services. A check runs every 15
+minutes and after each app start; it can switch the blocker back on only if the app was given
+this permission once from a computer:
+
+    adb shell pm grant com.backlife.feed android.permission.WRITE_SECURE_SETTINGS
+
+To stop that, revoke it (`pm revoke`) or uninstall the app.
 
 The buttons that lead to feeds are covered by small overlay windows in the bar colour, so they
 look gone and cannot be tapped. Setup:

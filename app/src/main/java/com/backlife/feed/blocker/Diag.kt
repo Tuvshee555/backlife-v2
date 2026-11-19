@@ -92,7 +92,9 @@ object Diag {
         sb.append("app ").append(ver(ctx.packageName))
             .append(" · Android ").append(Build.VERSION.RELEASE).append(" (").append(Build.VERSION.SDK_INT).append(')')
             .append(" · ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
-        sb.append("instagram ").append(ver(BlockerService.IG)).append(" · youtube ").append(ver(BlockerService.YT)).append('\n')
+        sb.append("instagram ").append(ver(BlockerService.IG)).append(" · youtube ").append(ver(BlockerService.YT))
+            .append(" · facebook ").append(ver(BlockerService.FB)).append('\n')
+        sb.append("auto-repair: ").append(Heal.canRepair(ctx)).append(" · repairs: ").append(Heal.repairCount()).append('\n')
         sb.append("service running: ").append(BlockerService.instance != null).append("\n\n")
         sb.append("--- log (oldest first) ---\n")
         lines.forEach { sb.append(it).append('\n') }

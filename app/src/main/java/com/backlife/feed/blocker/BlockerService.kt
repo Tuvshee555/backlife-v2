@@ -55,6 +55,7 @@ class BlockerService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        Heal.markWanted()
         Diag.log("service connected")
     }
 
@@ -80,7 +81,7 @@ class BlockerService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString()
         if (pkg == packageName) return // our own cover windows
-        if (pkg != IG && pkg != YT) {
+        if (pkg != IG && pkg != YT && pkg != FB) {
             // Other apps matter only as "the user left": the covers must come down.
             val t = event.eventType
             if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
@@ -104,7 +105,63 @@ class BlockerService : AccessibilityService() {
         when (root?.packageName?.toString()) {
             IG -> checkInstagram(root)
             YT -> checkYouTube(root)
+            FB -> checkFacebook(root)
             else -> clearCovers() // home screen, another app, notification shade...
+        }
+    }
+
+    // ------------------------------------------------------------------ Facebook
+
+    /**
+     * Facebook gives its views no ids, but its main tabs announce themselves as
+     * "Home, tab 1 of 6", "Reels, tab 2 of 6"... That is what this goes by.
+     *
+     *  - Reels / Video / Marketplace tabs are covered, and jump away if opened.
+     *  - On Home the feed is covered; the header with search stays usable.
+     *  - Friends, Notifications, Menu, search and profiles are left alone.
+     */
+    private fun checkFacebook(root: AccessibilityNodeInfo) {
+        val found = try { root.findAccessibilityNodeInfosByText(", tab ") } catch (_: Exception) { null } ?: emptyList()
+        val tabs = LinkedHashMap<String, AccessibilityNodeInfo>()
+        for (n in found) {
+            if (!n.isVisibleToUser) continue
+            val m = FB_TAB.find(n.contentDescription?.toString() ?: continue) ?: continue
+            tabs.putIfAbsent(m.groupValues[1].trim().lowercase(), n)
+        }
+        if (tabs.size < 3) {
+            note("fb tabs=none(${found.size} candidates)")
+            setCovers(emptyMap(), 0)
+            return
+        }
+        val sel = tabs.entries.firstOrNull { selected(it.value) }?.key
+        note("fb tabs=" + tabs.keys.joinToString("|") { if (it == sel) "$it*" else it })
+
+        val wanted = HashMap<String, Rect>()
+        for ((name, node) in tabs) {
+            if (name in FB_HIDDEN_TABS) coverRect(node)?.let { wanted["fb:tab:$name"] = it }
+        }
+        if (sel == "home") {
+            val rects = tabs.values.mapNotNull { coverRect(it) }
+            val rootRect = Rect()
+            root.getBoundsInScreen(rootRect)
+            if (rects.isNotEmpty() && rootRect.height() > 0) {
+                val barTop = rects.minOf { it.top }
+                val barBottom = rects.maxOf { it.bottom }
+                val content = if (barBottom < rootRect.centerY()) {
+                    Rect(rootRect.left, barBottom, rootRect.right, rootRect.bottom) // tab bar at the top
+                } else {
+                    Rect(rootRect.left, statusBarHeight() + (56 * resources.displayMetrics.density).toInt(), rootRect.right, barTop)
+                }
+                if (content.height() > 100) wanted["fb:feed_content"] = content
+            }
+        }
+        setCovers(wanted, if (night()) 0xFF1C1C1D.toInt() else 0xFFFFFFFF.toInt())
+
+        if (sel != null && sel in FB_HIDDEN_TABS) {
+            act(FB, "fb:$sel->away") {
+                val target = tabs["notifications"] ?: tabs["friends"] ?: tabs["menu"]
+                if (target != null && click(target)) "tapped another tab" else back()
+            }
         }
     }
 
@@ -569,6 +626,10 @@ class BlockerService : AccessibilityService() {
     companion object {
         const val IG = "com.instagram.android"
         const val YT = "com.google.android.youtube"
+        const val FB = "com.facebook.katana"
+
+        private val FB_TAB = Regex("^(.+?), tab \\d+ of \\d+", RegexOption.IGNORE_CASE)
+        private val FB_HIDDEN_TABS = setOf("reels", "video", "videos", "watch", "marketplace")
 
         private const val CHECK_DELAY_MS = 120L
         private const val WATCHDOG_MS = 700L
@@ -588,6 +649,7 @@ class BlockerService : AccessibilityService() {
         private val COVER_LABELS = mapOf(
             "ig:feed_content" to "Feed hidden\nNotifications are at the top",
             "ig:explore_content" to "Explore hidden\nUse the search bar",
+            "fb:feed_content" to "Feed hidden\nSearch is at the top",
         )
 
         private val SHORTS_IDS = listOf(
