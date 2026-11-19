@@ -58,6 +58,8 @@ class BlockerService : AccessibilityService() {
     private var lastFallbackScanAt = 0L
 
     // The real colour of each app's bar, read from the screen, so covers blend in.
+    private var fbHeaderBottom = 0
+    private var fbHeaderAt = 0L
     private val barColors = HashMap<String, Int>()
     private val lastSampleAt = HashMap<String, Long>()
     private var sampling = false
@@ -94,6 +96,8 @@ class BlockerService : AccessibilityService() {
     private var liveColor = 0
     /** Covers each app had when it was last left; put back the instant it reopens. */
     private val lastCovers = HashMap<String, Pair<Map<String, Rect>, Int>>()
+    /** The last non-empty covers of each app, with their colour and when they were last up. */
+    private val lastShown = HashMap<String, Triple<Map<String, Rect>, Int, Long>>()
     /** While reopening: keep the put-back covers until the app has drawn enough to be read. */
     private var optimisticUntil = 0L
     /** Just after leaving: the app is still animating away and must not be covered again. */
@@ -121,17 +125,6 @@ class BlockerService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
 
         if (pkg == IG || pkg == YT || pkg == FB) {
-            // The app's window just came to the front: put its covers back right away, where
-            // they were when it was left, instead of waiting for it to finish drawing.
-            if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && currentPkg != pkg && covers.isEmpty() && now >= holdOffUntil) {
-                val last = lastCovers[pkg]
-                if (last != null && last.first.isNotEmpty()) {
-                    currentPkg = pkg
-                    optimisticUntil = now + OPTIMISTIC_MS
-                    setCovers(last.first, last.second)
-                    Diag.log("reopened $pkg: covers put back at once")
-                }
-            }
             scheduleCheck()
             return
         }
@@ -144,6 +137,7 @@ class BlockerService : AccessibilityService() {
             // front while it animates away, so ignore it for a moment.
             optimisticUntil = 0L
             holdOffUntil = now + HOLD_OFF_MS
+            Diag.log("left to home screen ($pkg)")
             leave()
             handler.postDelayed({ scheduleCheck() }, HOLD_OFF_MS + 20)
             return
@@ -175,7 +169,19 @@ class BlockerService : AccessibilityService() {
         if (pkg == IG || pkg == YT || pkg == FB) {
             if (now < holdOffUntil) return // still animating away
             if (currentPkg != null && currentPkg != pkg) remember()
+            val justOpened = currentPkg != pkg
             currentPkg = pkg
+            if (justOpened) {
+                // The app has just come to the front. Put its covers back where they were when
+                // it was left, before it has even finished drawing; the checks that follow
+                // correct them if it opened on a different screen.
+                val last = lastCovers[pkg]
+                if (last != null && last.first.isNotEmpty() && covers.isEmpty()) {
+                    optimisticUntil = now + OPTIMISTIC_MS
+                    setCovers(last.first, last.second)
+                    Diag.log("reopened $pkg: covers put back at once")
+                }
+            }
             when (pkg) {
                 IG -> checkInstagram(root)
                 YT -> checkYouTube(root)
@@ -190,7 +196,14 @@ class BlockerService : AccessibilityService() {
 
     private fun remember() {
         val pkg = currentPkg ?: return
-        lastCovers[pkg] = HashMap(liveWanted) to liveColor
+        // On the way out an app first reports an empty screen, which wipes the live covers.
+        // What counts is what was up until a moment ago.
+        val recent = lastShown[pkg]
+        lastCovers[pkg] = when {
+            liveWanted.isNotEmpty() -> HashMap(liveWanted) to liveColor
+            recent != null && SystemClock.uptimeMillis() - recent.third < 1_500 -> recent.first to recent.second
+            else -> emptyMap<String, Rect>() to 0
+        }
     }
 
     private fun leave() {
@@ -261,6 +274,8 @@ class BlockerService : AccessibilityService() {
 
     /** Bottom edge of Facebook's header buttons (search, messenger, create). */
     private fun facebookHeaderBottom(root: AccessibilityNodeInfo): Int? {
+        val now = SystemClock.uptimeMillis()
+        if (fbHeaderBottom > 0 && now - fbHeaderAt < 4_000) return fbHeaderBottom
         val screenH = resources.displayMetrics.heightPixels
         var best: Int? = null
         val r = Rect()
@@ -272,6 +287,10 @@ class BlockerService : AccessibilityService() {
                 n.getBoundsInScreen(r)
                 if (r.top < screenH / 5 && r.height() in 1 until screenH / 8) best = maxOf(best ?: 0, r.bottom)
             }
+        }
+        if (best != null) {
+            fbHeaderBottom = best
+            fbHeaderAt = now
         }
         return best
     }
@@ -385,6 +404,10 @@ class BlockerService : AccessibilityService() {
     private fun setCovers(wanted: Map<String, Rect>, color: Int) {
         liveWanted = wanted
         liveColor = color
+        val shownFor = currentPkg
+        if (shownFor != null && wanted.isNotEmpty()) {
+            lastShown[shownFor] = Triple(HashMap(wanted), color, SystemClock.uptimeMillis())
+        }
         val it = covers.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
@@ -404,7 +427,7 @@ class BlockerService : AccessibilityService() {
                     Diag.log("cover + $key [${r.left},${r.top} ${r.right},${r.bottom}]")
                 } else {
                     paintCover(existing.view, color)
-                    if (existing.rect != r) {
+                    if (existing.rect != r && !holdingOptimistic()) {
                         wm.updateViewLayout(existing.view, coverParams(r))
                         existing.rect.set(r)
                     }
@@ -648,9 +671,9 @@ class BlockerService : AccessibilityService() {
         var detail = ""
         if (viewer == null && (sel == "feed" || sel == "search")) {
             val tabBarTop = listOf(feed, clips, search, direct, profile).mapNotNull { coverRect(it)?.top }.minOrNull()
-            val back = hasBack(root)
             if (sel == "feed") {
                 val marker = FEED_IDS.firstOrNull { byId(root, IG, it) != null }
+                val back = marker == null && hasBack(root)
                 detail = " feedMarker=${marker ?: "-"} back=$back"
                 if (!back && tabBarTop != null) {
                     val top = statusBarHeight()
@@ -659,6 +682,7 @@ class BlockerService : AccessibilityService() {
                     }
                 }
             } else {
+                val back = hasBack(root)
                 val edit = byId(root, IG, "action_bar_search_edit_text") ?: editNearTop(root)
                 val searching = edit != null && (edit.isFocused || hasRealText(edit))
                 detail = " edit=${if (edit == null) "none" else if (edit.isFocused) "focused" else if (hasRealText(edit)) "text" else "empty"} back=$back"
@@ -694,6 +718,13 @@ class BlockerService : AccessibilityService() {
     private fun openInstagramNotifications(firstTry: Boolean) {
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         if (root?.packageName?.toString() != IG) return
+
+        // 0. Instagram's heart button by its id (seen on a real device: "notification").
+        val known = try { root.findAccessibilityNodeInfosByViewId("$IG:id/notification")?.firstOrNull() } catch (_: Exception) { null }
+        if (known != null && click(known)) {
+            Diag.log("ig notifications: tapped #notification")
+            return
+        }
 
         // 1. A button that names itself.
         val limit = resources.displayMetrics.heightPixels / 4
