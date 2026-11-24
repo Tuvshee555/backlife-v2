@@ -2,10 +2,12 @@ package com.backlife.feed.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.format.DateUtils
 import android.view.View
@@ -18,6 +20,7 @@ import com.backlife.feed.blocker.BlockerService
 import com.backlife.feed.blocker.Diag
 import com.backlife.feed.blocker.Heal
 import com.backlife.feed.databinding.ActivityBlockerBinding
+import com.backlife.feed.prefs.Prefs
 
 /** Status and setup for the real-app blocker, plus a report to share for tuning it. */
 class BlockerActivity : AppCompatActivity() {
@@ -74,6 +77,35 @@ class BlockerActivity : AppCompatActivity() {
                 toast("Too large to copy. Use Share instead.")
             }
         }
+        b.btnBattery.setOnClickListener {
+            // The system's own "let this app run in the background?" question.
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
+            }
+        }
+        b.btnAutostart.setOnClickListener {
+            // Xiaomi's list of apps allowed to start by themselves.
+            try {
+                startActivity(
+                    Intent().setComponent(
+                        ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+                    ),
+                )
+            } catch (_: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                }
+                toast("Couldn't open Autostart directly. Look for Autostart on this page.")
+            }
+        }
+        b.btnDeveloper.setOnClickListener {
+            try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } catch (_: Exception) {
+                toast("Developer options aren't enabled on this phone.")
+            }
+        }
         b.btnAdult.setOnClickListener { onAdultButton() }
         b.btnAdultCancel.setOnClickListener {
             AdultLock.cancelUnlock()
@@ -122,7 +154,31 @@ class BlockerActivity : AppCompatActivity() {
         b.steps.visibility = setup
         b.counts.text = "Blocked today: Instagram ${BlockerService.blockedToday(BlockerService.IG)} · YouTube ${BlockerService.blockedToday(BlockerService.YT)} · Facebook ${BlockerService.blockedToday(BlockerService.FB)}"
         b.captureStatus.text = "Captures in the report: ${Diag.dumpCount()}"
+        renderKeep()
         renderAdult()
+    }
+
+    // ------------------------------------------------------------------ keep it running
+
+    private fun renderKeep() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val battery = try { pm.isIgnoringBatteryOptimizations(packageName) } catch (_: Exception) { false }
+        val repair = Heal.canRepair(this)
+        val starts = Prefs.sp.getInt("svc_starts", 0)
+        val last = Prefs.sp.getLong("svc_last_start", 0L)
+        val sb = StringBuilder()
+        sb.append("Phones, Xiaomi especially, stop apps in the background. When that happens Android shows the blocker as \"malfunctioning\". These three settings stop it:\n\n")
+        sb.append(if (battery) "✓ " else "✗ ").append("1. Allowed to run in the background").append(if (battery) "" else " — tap the button and choose Allow").append("\n")
+        sb.append("•  2. Autostart: turn BackLife Feed on in the list (the app can't read this one, so no tick)\n")
+        sb.append(if (repair) "✓ " else "✗ ").append("3. Self-repair permission").append(
+            if (repair) "" else " — in Developer options turn on \"USB debugging (Security settings)\" (a second switch, right under USB debugging), then run the command shown above from the PC",
+        ).append("\n\n")
+        sb.append("Also: open recent apps, long-press BackLife Feed and tap the lock, so clearing recents doesn't close it.\n\n")
+        sb.append("The blocker has started ").append(starts).append(if (starts == 1) " time" else " times")
+        if (last > 0) sb.append(", last ").append(DateUtils.getRelativeTimeSpanString(last))
+        sb.append(". A number that keeps climbing means the phone keeps stopping it.")
+        b.keepStatus.text = sb
+        b.btnBattery.isEnabled = !battery
     }
 
     // ------------------------------------------------------------------ adult content lock

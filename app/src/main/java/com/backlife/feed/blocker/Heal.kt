@@ -105,9 +105,13 @@ class WatchdogJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         handler.postDelayed({
-            val result = Heal.ensure(applicationContext)
-            if (result != "running") Diag.log("watchdog: $result")
-            jobFinished(params, false)
+            try {
+                val result = Heal.ensure(applicationContext)
+                if (result != "running") Diag.log("watchdog: $result")
+            } catch (e: Throwable) {
+                Diag.log("watchdog failed: $e")
+            }
+            try { jobFinished(params, false) } catch (_: Throwable) {}
         }, 4000)
         return true
     }

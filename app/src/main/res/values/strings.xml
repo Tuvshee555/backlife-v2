@@ -16,6 +16,10 @@
     <string name="blocker_open_accessibility">Open accessibility settings</string>
     <string name="blocker_open_app_info">Open app info</string>
     <string name="blocker_steps">1. Tap \"Open accessibility settings\", then Downloaded apps (or Installed services) → BackLife Feed → turn it on.\n\n2. If the switch is greyed out or says \"Restricted setting\": tap \"Open app info\", then the ⋮ menu at the top right → \"Allow restricted settings\", and try step 1 again.\n\n3. On Xiaomi / Redmi: in app info, turn Autostart on and set Battery saver to \"No restrictions\". Otherwise the phone stops the blocker after a while.</string>
+    <string name="keep_title">Keep it running</string>
+    <string name="keep_battery">1. Allow running in the background</string>
+    <string name="keep_autostart">2. Open Autostart (Xiaomi)</string>
+    <string name="keep_developer">3. Open Developer options</string>
     <string name="adult_title">Adult content lock</string>
     <string name="adult_cancel">Cancel the unlock request</string>
     <string name="blocker_what_title">What it does</string>

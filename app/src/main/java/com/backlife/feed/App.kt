@@ -18,8 +18,12 @@ class App : Application() {
         // any start of this process (opening the app, a reboot, the periodic check itself).
         Heal.schedule(this)
         Handler(Looper.getMainLooper()).postDelayed({
-            val result = Heal.ensure(this)
-            if (result != "running") Diag.log("startup check: $result")
+            try {
+                val result = Heal.ensure(this)
+                if (result != "running") Diag.log("startup check: $result")
+            } catch (e: Throwable) {
+                Diag.log("startup check failed: $e")
+            }
         }, 4000)
     }
 

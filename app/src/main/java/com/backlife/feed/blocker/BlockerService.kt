@@ -50,7 +50,7 @@ class BlockerService : AccessibilityService() {
     private var checkScheduled = false
     private val checkRunnable = Runnable {
         checkScheduled = false
-        try { check() } catch (e: Exception) { Diag.log("check failed: $e") }
+        try { check() } catch (e: Throwable) { Diag.log("check failed: $e") }
     }
 
     private var lastActionAt = 0L
@@ -69,6 +69,14 @@ class BlockerService : AccessibilityService() {
         instance = this
         Heal.markWanted()
         Diag.log("service connected")
+        try {
+            Prefs.sp.edit()
+                .putInt("svc_starts", Prefs.sp.getInt("svc_starts", 0) + 1)
+                .putLong("svc_last_start", System.currentTimeMillis())
+                .apply()
+        } catch (_: Throwable) {
+        }
+        refreshWatched()
         try {
             contentResolver.registerContentObserver(Settings.Global.getUriFor("private_dns_mode"), false, dnsObserver)
             contentResolver.registerContentObserver(Settings.Global.getUriFor("private_dns_specifier"), false, dnsObserver)
@@ -128,7 +136,12 @@ class BlockerService : AccessibilityService() {
     private fun holdingOptimistic() = SystemClock.uptimeMillis() < optimisticUntil
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        event ?: return
+        // Nothing thrown in here may escape: an uncaught error kills the whole service, and
+        // Android then shows it as "malfunctioning" until it is switched off and on again.
+        try { handleEvent(event ?: return) } catch (e: Throwable) { Diag.log("event failed: $e") }
+    }
+
+    private fun handleEvent(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString()
         if (pkg == packageName) return // our own cover windows
         val t = event.eventType
@@ -171,6 +184,29 @@ class BlockerService : AccessibilityService() {
         checkNow()
     }
 
+    /**
+     * Only listen to the apps that matter. Without this the service is woken by every change
+     * on every screen of every app, which costs battery and makes the phone kill it.
+     */
+    fun refreshWatched() {
+        try {
+            val info = serviceInfo ?: return
+            val set = LinkedHashSet<String>()
+            set += listOf(IG, YT, FB, "com.android.systemui")
+            set += homePkgs
+            if (AdultLock.isOn()) {
+                set += AdultLock.BROWSERS
+                set += AdultLock.SETTINGS_APPS
+                set += AdultLock.BYPASS_APPS
+            }
+            info.packageNames = set.toTypedArray()
+            serviceInfo = info
+            Diag.log("watching ${set.size} apps")
+        } catch (e: Throwable) {
+            Diag.log("could not narrow watched apps: $e")
+        }
+    }
+
     /** Throttle, don't debounce: a playing video emits content changes non-stop. */
     private fun scheduleCheck() {
         if (!checkScheduled) {
@@ -184,7 +220,7 @@ class BlockerService : AccessibilityService() {
     private fun checkNow() {
         handler.removeCallbacks(checkRunnable)
         checkScheduled = false
-        try { check() } catch (e: Exception) { Diag.log("check failed: $e") }
+        try { check() } catch (e: Throwable) { Diag.log("check failed: $e") }
     }
 
     private fun check() {
@@ -222,7 +258,7 @@ class BlockerService : AccessibilityService() {
             // is still on its way in.
             if (!holdingOptimistic()) leave()
             if (root != null && pkg != null && AdultLock.isOn()) {
-                try { guard(root, pkg) } catch (e: Exception) { Diag.log("guard failed: $e") }
+                try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
             }
         }
     }
@@ -232,14 +268,18 @@ class BlockerService : AccessibilityService() {
     /** Re-applies the DNS filter the moment anything changes the Private DNS setting. */
     private val dnsObserver = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
-            AdultLock.apply(this@BlockerService)
+            try { AdultLock.apply(this@BlockerService) } catch (e: Throwable) { Diag.log("dns observer failed: $e") }
         }
     }
 
     private val healthTick = object : Runnable {
         override fun run() {
-            AdultLock.apply(this@BlockerService)
-            AdultLock.healthCheck(this@BlockerService)
+            try {
+                AdultLock.apply(this@BlockerService)
+                AdultLock.healthCheck(this@BlockerService)
+            } catch (e: Throwable) {
+                Diag.log("health tick failed: $e")
+            }
             handler.postDelayed(this, HEALTH_MS)
         }
     }
@@ -255,7 +295,7 @@ class BlockerService : AccessibilityService() {
                 if (AdultLock.isExplicit(shown)) {
                     act(pkg, "adult:browser") {
                         performGlobalAction(GLOBAL_ACTION_BACK)
-                        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 250)
+                        handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
                         Toast.makeText(this, "Blocked", Toast.LENGTH_SHORT).show()
                         "left page"
                     }
@@ -531,7 +571,7 @@ class BlockerService : AccessibilityService() {
         val known = barColors[pkg]
         if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling) {
             val now = SystemClock.uptimeMillis()
-            val wait = if (known == null) 1_500L else 45_000L
+            val wait = if (known == null) 1_500L else 10 * 60_000L
             if (now - (lastSampleAt[pkg] ?: 0L) > wait) {
                 lastSampleAt[pkg] = now
                 sample(pkg, Rect(sampleFrom))
@@ -547,14 +587,13 @@ class BlockerService : AccessibilityService() {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
                     sampling = false
+                    val buffer = try { result.hardwareBuffer } catch (_: Throwable) { null } ?: return
                     try {
-                        val buffer = result.hardwareBuffer
                         val hard = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                         val soft = hard?.copy(Bitmap.Config.ARGB_8888, false)
                         if (soft == null) {
                             Diag.log("colour sample: no bitmap (format=${buffer.format} ${buffer.width}x${buffer.height} wrapped=${hard != null})")
                         }
-                        buffer.close()
                         if (soft != null) {
                             // Three points on the edges of the tab, away from its icon.
                             val points = listOf(
@@ -571,8 +610,10 @@ class BlockerService : AccessibilityService() {
                             soft.recycle()
                         }
                         hard?.recycle()
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         Diag.log("colour sample failed: $e")
+                    } finally {
+                        try { buffer.close() } catch (_: Throwable) {}
                     }
                 }
 
@@ -581,7 +622,7 @@ class BlockerService : AccessibilityService() {
                     Diag.log("screenshot for colour failed: $errorCode")
                 }
             })
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             sampling = false
             Diag.log("screenshot for colour failed: $e")
         }
@@ -598,12 +639,25 @@ class BlockerService : AccessibilityService() {
     private val covers = HashMap<String, Cover>()
     private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
     private var watching = false
+    private var watchTicks = 0
     private val watchdog = object : Runnable {
         override fun run() {
-            if (covers.isEmpty()) { watching = false; return }
-            // Screens can change without an event reaching us; never leave a stale cover up.
-            scheduleCheck()
-            handler.postDelayed(this, WATCHDOG_MS)
+            try {
+                if (covers.isNotEmpty()) {
+                    // Never leave a stale cover up: one cheap question, which app is in front.
+                    val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
+                    if (pkg != IG && pkg != YT && pkg != FB) {
+                        if (!holdingOptimistic()) leave()
+                    } else if (pkg != currentPkg || ++watchTicks % 4 == 0) {
+                        // The full look at the screen is driven by the app's own events; this
+                        // is only a once-a-second safety net.
+                        scheduleCheck()
+                    }
+                }
+            } catch (e: Throwable) {
+                Diag.log("watchdog failed: $e")
+            }
+            if (covers.isEmpty()) watching = false else handler.postDelayed(this, WATCHDOG_MS)
         }
     }
 
@@ -733,7 +787,7 @@ class BlockerService : AccessibilityService() {
                     setColor(0xFF0095F6.toInt()) // Instagram's own button blue
                 }
                 setOnClickListener {
-                    try { openInstagramNotifications(true) } catch (e: Exception) { Diag.log("notifications failed: $e") }
+                    try { openInstagramNotifications(true) } catch (e: Throwable) { Diag.log("notifications failed: $e") }
                 }
             }
             box.addView(button, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(24) })
@@ -1010,7 +1064,7 @@ class BlockerService : AccessibilityService() {
         if (firstTry) {
             byId(root, IG, "feed_tab")?.let { click(it) }
             handler.postDelayed({
-                try { openInstagramNotifications(false) } catch (e: Exception) { Diag.log("notifications failed: $e") }
+                try { openInstagramNotifications(false) } catch (e: Throwable) { Diag.log("notifications failed: $e") }
             }, 900)
             return
         }
@@ -1241,7 +1295,7 @@ class BlockerService : AccessibilityService() {
     // ------------------------------------------------------------------ diagnostics capture
 
     fun captureIn(ms: Long) {
-        handler.postDelayed({ capture() }, ms)
+        handler.postDelayed({ try { capture() } catch (e: Throwable) { Diag.log("capture failed: $e") } }, ms)
     }
 
     private fun capture() {
@@ -1265,7 +1319,7 @@ class BlockerService : AccessibilityService() {
         private val FB_TAB = Regex("^(.+?), tab \\d+ of \\d+", RegexOption.IGNORE_CASE)
         private val FB_HIDDEN_TABS = setOf("reels", "video", "videos", "watch", "marketplace")
 
-        private const val CHECK_DELAY_MS = 120L
+        private const val CHECK_DELAY_MS = 180L
         private const val WATCHDOG_MS = 250L
         private const val HEALTH_MS = 3 * 60_000L
         private const val APP_LABEL = "BackLife Feed"

@@ -59,6 +59,7 @@ object AdultLock {
             .apply()
         Diag.log("adult lock: turned on")
         apply(ctx)
+        refreshService()
         return true
     }
 
@@ -108,6 +109,13 @@ object AdultLock {
         }
     }
 
+    /** The service listens to more apps while the lock is on. */
+    private fun refreshService() {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            try { BlockerService.instance?.refreshWatched() } catch (_: Throwable) {}
+        }
+    }
+
     // ------------------------------------------------------------------ unlocking
 
     fun requestUnlock() {
@@ -140,6 +148,7 @@ object AdultLock {
         } catch (_: Exception) {
         }
         Diag.log("adult lock: turned off after the wait")
+        refreshService()
         return "The lock is off."
     }
 
