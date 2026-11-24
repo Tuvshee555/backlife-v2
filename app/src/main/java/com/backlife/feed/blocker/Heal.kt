@@ -43,9 +43,18 @@ object Heal {
      * Call a few seconds after the process started (the system needs a moment to bind a
      * healthy service). Returns what was done, for the log.
      */
+    @Volatile
+    private var lastEnsureAt = 0L
+
     fun ensure(ctx: Context): String {
         AdultLock.apply(ctx)
+        AdultLock.healthCheck(ctx)
         if (BlockerService.instance != null) return "running"
+        // Two callers (app start and the periodic job) can arrive in the same second. A second
+        // repair on top of the first would undo its off-then-on, so only one may run.
+        val nowUp = android.os.SystemClock.elapsedRealtime()
+        if (nowUp - lastEnsureAt < 15_000) return "repair already under way"
+        lastEnsureAt = nowUp
         val wanted = try { Prefs.sp.getBoolean(WANTED, false) } catch (_: Exception) { false }
         if (!wanted) return "never turned on"
         if (!canRepair(ctx)) return "not running, no repair permission"
@@ -111,7 +120,9 @@ class WatchdogJob : JobService() {
             } catch (e: Throwable) {
                 Diag.log("watchdog failed: $e")
             }
-            try { jobFinished(params, false) } catch (_: Throwable) {}
+            // A repair switches the service off, then on again 0.8 s later. Keep the job, and
+            // with it this process, alive until that has happened.
+            handler.postDelayed({ try { jobFinished(params, false) } catch (_: Throwable) {} }, 2500)
         }, 4000)
         return true
     }

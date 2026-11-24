@@ -189,7 +189,7 @@ class BlockerActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         b.btnAdultCancel.visibility = if (on && at > 0) View.VISIBLE else View.GONE
         when {
-            !AdultLock.canEnforce(this) -> {
+            !on && !AdultLock.canEnforce(this) -> {
                 b.adultStatus.text = "Off. It needs the same one-time permission as auto-repair. Run this from the PC, then come back:\n" +
                     "platform-tools\\adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
                 b.btnAdult.text = "Turn on adult content lock"
@@ -217,6 +217,13 @@ class BlockerActivity : AppCompatActivity() {
                 b.btnAdult.text = "Unlock now"
                 b.btnAdult.isEnabled = true
             }
+        }
+        if (on && !AdultLock.canEnforce(this)) {
+            // The lock is on but the permission is gone: say so, and keep the way out visible.
+            b.adultStatus.append(
+                "\n\nThe permission that lets the app set the filter is missing, so it can't re-apply it by itself right now. " +
+                    "Run the permission command from the PC again.",
+            )
         }
         if (on) {
             b.adultCheck.text = "Checking the filter…"
@@ -256,8 +263,14 @@ class BlockerActivity : AppCompatActivity() {
                 .setTitle("Ask to unlock?")
                 .setMessage("The lock stays on for 7 more days. After that you can switch it off here. You can cancel the request any time.")
                 .setPositiveButton("Start the 7-day wait") { _, _ ->
-                    AdultLock.requestUnlock()
-                    render()
+                    b.btnAdult.isEnabled = false
+                    Thread {
+                        val problem = AdultLock.requestUnlock()
+                        runOnUiThread {
+                            if (problem != null) toast(problem)
+                            if (!isFinishing) render()
+                        }
+                    }.start()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()

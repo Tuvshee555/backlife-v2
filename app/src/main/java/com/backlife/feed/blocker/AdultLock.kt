@@ -118,9 +118,17 @@ object AdultLock {
 
     // ------------------------------------------------------------------ unlocking
 
-    fun requestUnlock() {
-        Prefs.sp.edit().putLong(UNLOCK_AT, System.currentTimeMillis() + WAIT_MS).apply()
+    /**
+     * Starts the wait. The deadline is counted from the internet's clock, so setting the
+     * phone's date back first gains nothing. Blocking: call from a background thread.
+     * Returns null on success, otherwise a sentence for the user.
+     */
+    fun requestUnlock(): String? {
+        if (!isOn()) return "The lock is already off."
+        val now = networkTime() ?: return "Couldn't check the time online. Connect to the internet and try again."
+        Prefs.sp.edit().putLong(UNLOCK_AT, now + WAIT_MS).apply()
         Diag.log("adult lock: unlock requested")
+        return null
     }
 
     fun cancelUnlock() {
@@ -190,21 +198,27 @@ object AdultLock {
 
     // ------------------------------------------------------------------ what counts as explicit
 
-    /** Anywhere in an address or search: site names and unmistakable terms. */
+    /**
+     * Anywhere in an address or search. Only strings that do not occur inside ordinary words
+     * or names: site names carry their dot ("erome." not "erome", which is in "Jerome").
+     */
     private val SUBSTRINGS = listOf(
-        "porn", "xxx", "xvideos", "xnxx", "xhamster", "redtube", "youporn", "spankbang", "eporner", "tube8",
+        "porn", "xvideos", "xnxx", "xhamster", "redtube", "youporn", "spankbang", "eporner", "tube8.",
         "youjizz", "brazzers", "onlyfans", "fansly", "chaturbate", "stripchat", "bongacams", "cam4.", "myfreecams",
-        "livejasmin", "rule34", "nhentai", "hanime", "hentai", "e621", "motherless", "tnaflix", "beeg.com",
-        "thumbzilla", "erome", "fapello", "coomer", "nsfw", "milf", "blowjob", "handjob", "cumshot", "creampie",
-        "gangbang", "deepthroat", "threesome", "upskirt", "camgirl", "masturbat", "bdsm", "hookup", "sexvid",
-        "sextube", "sexcam", "nudes", "naked",
+        "livejasmin", "rule34", "nhentai", "hanime.", "hentai", "e621.", "motherless.", "tnaflix", "beeg.com",
+        "thumbzilla", "erome.", "fapello", "coomer.", "nsfw", "blowjob", "handjob", "cumshot", "creampie",
+        "gangbang", "deepthroat", "camgirl", "masturbat", "sexvid", "sextube", "sexcam",
     )
 
-    /** Only as whole words, so "Essex" or "analysis" don't count. */
+    /**
+     * Only as whole words, and only in an address or search that has been entered, never one
+     * still being typed. Words that are also everyday words or names (cock, dick, cum,
+     * stripper, penthouse) are left out; the site filter and safe search cover those.
+     */
     private val WORDS = setOf(
-        "sex", "sexy", "sexo", "nude", "nudity", "boobs", "tits", "pussy", "dick", "cock", "anal", "cum", "fuck",
-        "fucking", "fap", "orgasm", "erotic", "erotica", "stripper", "fetish", "slut", "whore", "horny", "ecchi",
-        "lewd", "playboy", "penthouse", "kink", "topless",
+        "sex", "sexy", "sexo", "xxx", "nude", "nudes", "nudity", "naked", "boobs", "tits", "pussy", "milf", "anal",
+        "fuck", "fucking", "fap", "orgasm", "erotic", "erotica", "fetish", "bdsm", "slut", "whore", "horny",
+        "ecchi", "lewd", "topless", "threesome",
     )
 
     private val SPLIT = Regex("[^a-z0-9]+")
@@ -220,7 +234,7 @@ object AdultLock {
         "com.android.chrome", "com.chrome.beta", "com.mi.globalbrowser", "com.android.browser", "org.mozilla.firefox",
         "org.mozilla.focus", "com.microsoft.emmx", "com.opera.browser", "com.opera.mini.native", "com.brave.browser",
         "com.duckduckgo.mobile.android", "com.sec.android.app.sbrowser", "com.vivaldi.browser", "com.kiwibrowser.browser",
-        "com.UCMobile.intl", "com.yandex.browser", "com.google.android.googlequicksearchbox",
+        "com.UCMobile.intl", "com.yandex.browser",
     )
 
     /** Apps that exist to get around filters; closed outright while the lock is on. */

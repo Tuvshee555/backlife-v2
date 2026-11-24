@@ -64,6 +64,7 @@ class BlockerService : AccessibilityService() {
     private val barColors = HashMap<String, Int>()
     private val lastSampleAt = HashMap<String, Long>()
     private var sampling = false
+    private val sampleFails = HashMap<String, Int>()
 
     override fun onServiceConnected() {
         instance = this
@@ -88,14 +89,14 @@ class BlockerService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        instance = null
+        if (instance === this) instance = null
         clearCovers()
         Diag.log("service unbound")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        instance = null
+        if (instance === this) instance = null
         try { contentResolver.unregisterContentObserver(dnsObserver) } catch (_: Exception) {}
         clearCovers()
         handler.removeCallbacksAndMessages(null)
@@ -121,6 +122,10 @@ class BlockerService : AccessibilityService() {
     /** Just after leaving: the app is still animating away and must not be covered again. */
     private var holdOffUntil = 0L
     private var lastCheckAt = 0L
+    private var checkDueAt = 0L
+    /** How many looks in a row found the screen reading the same. */
+    private var stableChecks = 0
+    private var nullRoots = 0
 
     private val homePkgs: Set<String> by lazy {
         val set = hashSetOf("com.miui.home", "com.mi.android.globallauncher")
@@ -146,34 +151,25 @@ class BlockerService : AccessibilityService() {
         if (pkg == packageName) return // our own cover windows
         val t = event.eventType
         val now = SystemClock.uptimeMillis()
+        val stateChange = t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 
         if (pkg == IG || pkg == YT || pkg == FB) {
             if (pkg == FB && t == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 fbScrolled = true
                 fbScrollSource = try { event.source } catch (_: Exception) { null }
                 // Scrolling before the tabs were ever seen: the feed was reached ahead of the cover.
-                if (!fbSeenThisVisit) fbSuspicious = true
+                if (!fbSeenThisVisit && !fbRecoverDone) fbSuspicious = true
             }
-            scheduleCheck()
+            // A tap, a tab change or a new screen is the user doing something: look promptly.
+            // Everything else (a playing video redrawing itself) can wait its turn.
+            scheduleCheck(urgent = stateChange || t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SELECTED)
             return
         }
 
-        // The adult lock watches browsers and the settings that could remove it.
-        val guarded = pkg != null && AdultLock.isOn() &&
-            (pkg in AdultLock.BROWSERS || pkg in AdultLock.SETTINGS_APPS || pkg in AdultLock.BYPASS_APPS)
-
-        // Other apps matter only as "the user left": the covers must come down.
-        if (t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && t != AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (guarded) scheduleCheck()
-            return
-        }
-        if (covers.isEmpty()) {
-            if (guarded) scheduleCheck()
-            return
-        }
-        if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null && pkg in homePkgs) {
-            // Home screen or recents: gone this instant. The app keeps reporting itself as in
-            // front while it animates away, so ignore it for a moment.
+        // Home screen or recents came forward while a watched app was in front: it is gone
+        // this instant. The app keeps reporting itself as in front while it animates away, so
+        // ignore it for a moment.
+        if (stateChange && pkg != null && pkg in homePkgs && (currentPkg != null || covers.isNotEmpty())) {
             optimisticUntil = 0L
             holdOffUntil = now + HOLD_OFF_MS
             Diag.log("left to home screen ($pkg)")
@@ -181,7 +177,23 @@ class BlockerService : AccessibilityService() {
             handler.postDelayed({ scheduleCheck() }, HOLD_OFF_MS + 20)
             return
         }
-        checkNow()
+
+        // The adult lock watches browsers and the settings that could remove it.
+        if (pkg != null && AdultLock.isOn()) {
+            val watch = when {
+                pkg in AdultLock.BROWSERS || pkg in AdultLock.BYPASS_APPS -> true
+                pkg in homePkgs -> stateChange // only when a dialog opens, not on every swipe
+                pkg in AdultLock.SETTINGS_APPS -> true
+                else -> false
+            }
+            if (watch) {
+                scheduleCheck(urgent = stateChange)
+                return
+            }
+        }
+
+        // Anything else coming forward while a watched app was in front: look right away.
+        if (stateChange && (covers.isNotEmpty() || currentPkg != null)) checkNow()
     }
 
     /**
@@ -207,12 +219,27 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    /** Throttle, don't debounce: a playing video emits content changes non-stop. */
-    private fun scheduleCheck() {
+    /**
+     * Throttle, don't debounce: a playing video emits content changes non-stop. Every look at
+     * the screen runs on the watched app's own UI thread, so looking too often makes that app
+     * stutter. While the screen keeps reading the same, look less often; an [urgent] event
+     * (a tap, a new screen) is looked at promptly.
+     */
+    private fun scheduleCheck(urgent: Boolean = false) {
+        val gap = when {
+            urgent -> URGENT_DELAY_MS
+            stableChecks >= 3 -> STABLE_DELAY_MS
+            else -> CHECK_DELAY_MS
+        }
+        val wait = (gap - (SystemClock.uptimeMillis() - lastCheckAt)).coerceIn(0L, gap)
         if (!checkScheduled) {
             checkScheduled = true
-            // The first check after a quiet spell runs at once.
-            val wait = (CHECK_DELAY_MS - (SystemClock.uptimeMillis() - lastCheckAt)).coerceIn(0L, CHECK_DELAY_MS)
+            checkDueAt = SystemClock.uptimeMillis() + wait
+            handler.postDelayed(checkRunnable, wait)
+        } else if (urgent && SystemClock.uptimeMillis() + wait < checkDueAt - 20) {
+            // A slower check is already waiting; bring it forward.
+            handler.removeCallbacks(checkRunnable)
+            checkDueAt = SystemClock.uptimeMillis() + wait
             handler.postDelayed(checkRunnable, wait)
         }
     }
@@ -227,6 +254,15 @@ class BlockerService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
         lastCheckAt = now
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        if (root == null) {
+            // Between screens there is briefly no window to read. Only a lasting absence counts.
+            if (++nullRoots < 3) {
+                if (covers.isNotEmpty() || currentPkg != null) handler.postDelayed({ scheduleCheck() }, 150)
+                return
+            }
+        } else {
+            nullRoots = 0
+        }
         val pkg = root?.packageName?.toString()
         if (pkg == IG || pkg == YT || pkg == FB) {
             if (now < holdOffUntil) return // still animating away
@@ -243,11 +279,15 @@ class BlockerService : AccessibilityService() {
                 val put = loadTemplate(pkg) ?: last?.takeIf { it.first.isNotEmpty() }
                 if (put != null && covers.isEmpty()) {
                     // If it was last left on a screen without covers (a chat), let go sooner.
-                    optimisticUntil = now + if (last != null && last.first.isEmpty()) 350L else OPTIMISTIC_MS
+                    val hold = if (last != null && last.first.isEmpty()) 350L else OPTIMISTIC_MS
+                    optimisticUntil = now + hold
                     setCovers(put.first, put.second)
                     Diag.log("opened $pkg: covers up at once")
+                    // Look again the moment the hold ends, so a wrong guess never outstays it.
+                    handler.postDelayed({ scheduleCheck(urgent = true) }, hold + 30)
                 }
             }
+            startWatchdog()
             when (pkg) {
                 IG -> checkInstagram(root)
                 YT -> checkYouTube(root)
@@ -311,33 +351,40 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    /** What the browser's address bar (or, failing that, the top of its screen) says. */
+    /**
+     * What the browser's address bar shows once an address or search has been entered.
+     * Returns null while the bar is being typed in: half-typed words ("anal" on the way to
+     * "analysis") must not count. Page text is never read, only the address bar.
+     */
     private fun browserAddress(root: AccessibilityNodeInfo, pkg: String): String? {
         for (id in URL_BAR_IDS) {
             val n = try { root.findAccessibilityNodeInfosByViewId("$pkg:id/$id")?.firstOrNull() } catch (_: Exception) { null } ?: continue
+            if (n.isFocused) return null
             val t = n.text?.toString()
-            if (!t.isNullOrBlank() && !n.isShowingHintText) return t
+            return if (!t.isNullOrBlank() && !n.isShowingHintText) t else null
         }
-        // Unknown browser layout: read the text in the top quarter of the screen.
+        // Unknown browser: the first text field in the top quarter of the screen is its bar.
         val limit = resources.displayMetrics.heightPixels / 4
-        val sb = StringBuilder()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         val r = Rect()
         var seen = 0
-        while (queue.isNotEmpty() && seen < 400) {
+        while (queue.isNotEmpty() && seen < 150) {
             val n = queue.removeFirst()
             seen++
             n.getBoundsInScreen(r)
             if (r.top > limit) continue
-            val t = n.text
-            if (!t.isNullOrBlank() && n.isVisibleToUser && r.bottom <= limit && !n.isShowingHintText) sb.append(t).append(' ')
+            if (n.isVisibleToUser && r.bottom <= limit && n.className?.toString()?.endsWith("EditText") == true) {
+                if (n.isFocused) return null
+                val t = n.text?.toString()
+                return if (!t.isNullOrBlank() && !n.isShowingHintText) t else null
+            }
             for (i in 0 until n.childCount) {
                 val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
                 queue.add(c)
             }
         }
-        return sb.toString().takeIf { it.isNotBlank() }
+        return null
     }
 
     /**
@@ -363,10 +410,12 @@ class BlockerService : AccessibilityService() {
             return "names-this-app"
         }
         return when {
-            // The system's uninstall dialog shows the app's name and nothing else of ours.
-            "packageinstaller" in pkg -> "uninstall-dialog"
-            // The home screen's long-press menu.
-            pkg in homePkgs -> if (exact("Uninstall")) "launcher-menu" else null
+            // The system's uninstall question. Installing an update shows the name too and
+            // must stay possible, so the word "uninstall" has to be there.
+            "packageinstaller" in pkg -> if (has("uninstall")) "uninstall-dialog" else null
+            // The home screen: only a dialog that names this app (handled above). Its icon label
+            // is always somewhere on the home screen, so nothing looser is safe here.
+            pkg in homePkgs -> null
             // This app's info page.
             else -> if (has("Force stop") || exact("Uninstall") && exact("Clear data")) "app-info" else null
         }
@@ -390,6 +439,7 @@ class BlockerService : AccessibilityService() {
             fbSeenThisVisit = false
             fbScrolled = false
             fbSuspicious = false
+            fbRecoverDone = false
             fbRecoverTries = 0
         }
         remember()
@@ -421,7 +471,7 @@ class BlockerService : AccessibilityService() {
                 // The tabs just went away. Tapping a header button does that, and so does
                 // scrolling the Home feed, which hides Facebook's bars.
                 fbTabsSeen = false
-                if (fbScrolled && fbPrevSel == "home") fbSuspicious = true
+                if (fbScrolled && fbPrevSel == "home" && !fbRecoverDone) fbSuspicious = true
             }
             if (fbSuspicious && facebookFeedEscaped(root)) return
             if (holdingOptimistic()) return // reopening: not drawn yet
@@ -434,6 +484,7 @@ class BlockerService : AccessibilityService() {
         fbPrevSel = sel
         fbScrolled = false
         fbSuspicious = false
+        fbRecoverDone = false
         fbRecoverTries = 0
         note("fb tabs=" + tabs.keys.joinToString("|") { if (it == sel) "$it*" else it })
 
@@ -476,6 +527,8 @@ class BlockerService : AccessibilityService() {
     private var fbPrevSel: String? = null
     private var fbScrolled = false
     private var fbSuspicious = false
+    /** Recovery already ran (or was ruled out) on this visit; don't start it again. */
+    private var fbRecoverDone = false
     private var fbScrollSource: AccessibilityNodeInfo? = null
     private var fbRecoverAt = 0L
     private var fbRecoverTries = 0
@@ -488,31 +541,27 @@ class BlockerService : AccessibilityService() {
      */
     private fun facebookFeedEscaped(root: AccessibilityNodeInfo): Boolean {
         val typing = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null } catch (_: Exception) { false }
-        if (typing || hasBack(root)) {
+        if (typing || hasBack(root) || fbRecoverTries >= 8) {
+            // A page opened on purpose, or the bars are not coming back: stop, and do not
+            // start again on this visit.
+            if (fbRecoverTries >= 8) Diag.log("fb: bars did not come back, giving up for this visit")
             fbSuspicious = false
+            fbRecoverDone = true
             return false
         }
         loadTemplate(FB)?.let { setCovers(it.first, it.second) }
         val now = SystemClock.uptimeMillis()
-        if (now - fbRecoverAt < 300) return true
-        fbRecoverAt = now
-        fbRecoverTries++
-        when {
-            fbRecoverTries <= 8 -> {
-                val list = fbScrollSource?.takeIf { it.refresh() && it.isScrollable } ?: firstScrollable(root)
-                val ok = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
-                if (fbRecoverTries == 1) {
-                    Diag.log("fb: feed scrolled before its cover -> scrolling it back (ok=$ok)")
-                    countBlock(FB)
-                }
-            }
-            fbRecoverTries == 9 -> Diag.log("fb: bars did not come back -> ${back()}")
-            else -> {
-                fbSuspicious = false
-                return false
+        if (now - fbRecoverAt >= 300) {
+            fbRecoverAt = now
+            fbRecoverTries++
+            val list = fbScrollSource?.takeIf { it.refresh() && it.isScrollable } ?: firstScrollable(root)
+            val ok = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+            if (fbRecoverTries == 1) {
+                Diag.log("fb: feed scrolled before its cover -> scrolling it back (ok=$ok)")
+                countBlock(FB)
             }
         }
-        scheduleCheck()
+        handler.postDelayed({ scheduleCheck(urgent = true) }, 320)
         return true
     }
 
@@ -571,7 +620,8 @@ class BlockerService : AccessibilityService() {
         val known = barColors[pkg]
         if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling) {
             val now = SystemClock.uptimeMillis()
-            val wait = if (known == null) 1_500L else 10 * 60_000L
+            val fails = (sampleFails[pkg] ?: 0).coerceAtMost(9)
+            val wait = if (known != null) 10 * 60_000L else (1_500L shl fails).coerceAtMost(10 * 60_000L)
             if (now - (lastSampleAt[pkg] ?: 0L) > wait) {
                 lastSampleAt[pkg] = now
                 sample(pkg, Rect(sampleFrom))
@@ -593,6 +643,7 @@ class BlockerService : AccessibilityService() {
                         val soft = hard?.copy(Bitmap.Config.ARGB_8888, false)
                         if (soft == null) {
                             Diag.log("colour sample: no bitmap (format=${buffer.format} ${buffer.width}x${buffer.height} wrapped=${hard != null})")
+                            sampleFails[pkg] = (sampleFails[pkg] ?: 0) + 1
                         }
                         if (soft != null) {
                             // Three points on the edges of the tab, away from its icon.
@@ -601,7 +652,12 @@ class BlockerService : AccessibilityService() {
                             ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
                                 .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
                             val color = points.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-                            if (color == null) Diag.log("colour sample: no points inside ${soft.width}x${soft.height} for $r")
+                            if (color == null) {
+                                Diag.log("colour sample: no points inside ${soft.width}x${soft.height} for $r")
+                                sampleFails[pkg] = (sampleFails[pkg] ?: 0) + 1
+                            } else {
+                                sampleFails[pkg] = 0
+                            }
                             if (color != null && barColors[pkg] != color) {
                                 barColors[pkg] = color
                                 Diag.log("bar colour $pkg = #%06X".format(color and 0xFFFFFF))
@@ -619,6 +675,7 @@ class BlockerService : AccessibilityService() {
 
                 override fun onFailure(errorCode: Int) {
                     sampling = false
+                    sampleFails[pkg] = (sampleFails[pkg] ?: 0) + 1
                     Diag.log("screenshot for colour failed: $errorCode")
                 }
             })
@@ -640,24 +697,42 @@ class BlockerService : AccessibilityService() {
     private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
     private var watching = false
     private var watchTicks = 0
+    private var nullTicks = 0
     private val watchdog = object : Runnable {
         override fun run() {
             try {
-                if (covers.isNotEmpty()) {
-                    // Never leave a stale cover up: one cheap question, which app is in front.
+                if (covers.isNotEmpty() || currentPkg != null) {
+                    // One cheap question, which app is in front. It keeps a cover from going
+                    // stale and notices a watched app being left for an app we get no events from.
                     val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
-                    if (pkg != IG && pkg != YT && pkg != FB) {
-                        if (!holdingOptimistic()) leave()
-                    } else if (pkg != currentPkg || ++watchTicks % 4 == 0) {
-                        // The full look at the screen is driven by the app's own events; this
-                        // is only a once-a-second safety net.
-                        scheduleCheck()
+                    if (pkg == null) {
+                        if (++nullTicks >= 3 && !holdingOptimistic()) leave()
+                    } else {
+                        nullTicks = 0
+                        if (pkg != IG && pkg != YT && pkg != FB) {
+                            if (!holdingOptimistic()) leave()
+                        } else if (pkg != currentPkg || ++watchTicks % 4 == 0) {
+                            // The full look at the screen is driven by the app's own events;
+                            // this is only a safety net.
+                            scheduleCheck()
+                        }
                     }
                 }
             } catch (e: Throwable) {
                 Diag.log("watchdog failed: $e")
             }
-            if (covers.isEmpty()) watching = false else handler.postDelayed(this, WATCHDOG_MS)
+            if (covers.isEmpty() && currentPkg == null) {
+                watching = false
+            } else {
+                handler.postDelayed(this, if (covers.isEmpty()) WATCHDOG_IDLE_MS else WATCHDOG_MS)
+            }
+        }
+    }
+
+    private fun startWatchdog() {
+        if (!watching) {
+            watching = true
+            handler.postDelayed(watchdog, WATCHDOG_MS)
         }
     }
 
@@ -716,10 +791,7 @@ class BlockerService : AccessibilityService() {
                 Diag.log("cover $key failed: $e")
             }
         }
-        if (covers.isNotEmpty() && !watching) {
-            watching = true
-            handler.postDelayed(watchdog, WATCHDOG_MS)
-        }
+        if (covers.isNotEmpty()) startWatchdog()
     }
 
     /** What a big cover shows. */
@@ -1143,7 +1215,7 @@ class BlockerService : AccessibilityService() {
         if (tabs.size < 3) {
             // Fallback when the bar id changed: look for the tab labels themselves.
             val now = SystemClock.uptimeMillis()
-            if (now - lastFallbackScanAt > 500) {
+            if (now - lastFallbackScanAt > 5_000) {
                 lastFallbackScanAt = now
                 tabs = tabsByLabel(root)
             }
@@ -1267,7 +1339,10 @@ class BlockerService : AccessibilityService() {
     private fun note(signature: String) {
         if (signature != lastSignature) {
             lastSignature = signature
+            stableChecks = 0
             Diag.log(signature)
+        } else {
+            stableChecks++
         }
     }
 
@@ -1320,7 +1395,10 @@ class BlockerService : AccessibilityService() {
         private val FB_HIDDEN_TABS = setOf("reels", "video", "videos", "watch", "marketplace")
 
         private const val CHECK_DELAY_MS = 180L
+        private const val URGENT_DELAY_MS = 100L
+        private const val STABLE_DELAY_MS = 400L
         private const val WATCHDOG_MS = 250L
+        private const val WATCHDOG_IDLE_MS = 600L
         private const val HEALTH_MS = 3 * 60_000L
         private const val APP_LABEL = "BackLife Feed"
         private val URL_BAR_IDS = listOf(
@@ -1349,10 +1427,7 @@ class BlockerService : AccessibilityService() {
             "fb:feed_content" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Search is at the top."),
         )
 
-        private val SHORTS_IDS = listOf(
-            "reel_recycler", "reel_player_page_container", "reel_watch_fragment_root",
-            "reel_progress_bar", "reel_watch_player", "reel_time_bar",
-        )
+        private val SHORTS_IDS = listOf("reel_recycler", "reel_player_page_container", "reel_watch_fragment_root")
         private val YOU_LABELS = listOf("you", "library")
         private val TAB_LABELS = listOf("home", "shorts", "subscriptions", "you", "library")
 
