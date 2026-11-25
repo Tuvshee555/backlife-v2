@@ -122,8 +122,8 @@ class BlockerService : AccessibilityService() {
     /** Just after leaving: the app is still animating away and must not be covered again. */
     private var holdOffUntil = 0L
     private var lastCheckAt = 0L
-    /** When the watched app in front came to the front. */
-    private var openedAt = 0L
+    /** Until when home-screen events are the launcher animating an open, not the user leaving. */
+    private var graceUntil = 0L
     private var checkDueAt = 0L
     /** How many looks in a row found the screen reading the same. */
     private var stableChecks = 0
@@ -173,15 +173,36 @@ class BlockerService : AccessibilityService() {
             return
         }
 
+        // A tap on a watched app's icon. The app is on screen and can be touched a moment
+        // before it reports itself, which was enough to tap a story or start a scroll. So its
+        // covers go up now, on the tap, and are corrected once the app can be read.
+        if (pkg != null && pkg in homePkgs && t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            val name = (event.contentDescription ?: event.text?.joinToString(" "))?.toString()?.trim()?.lowercase()
+            val target = HOME_LABELS[name]
+            if (target != null && covers.isEmpty()) {
+                val put = loadTemplate(target)
+                if (put != null) {
+                    currentPkg = target
+                    graceUntil = now + PRE_OPEN_MS
+                    optimisticUntil = now + PRE_OPEN_MS
+                    setCovers(put.first, put.second)
+                    startWatchdog()
+                    Diag.log("tapped \"$name\" on the home screen: covers up before it opens")
+                    handler.postDelayed({ scheduleCheck(urgent = true) }, PRE_OPEN_MS + 30)
+                }
+            }
+            return
+        }
+
         // Home screen or recents came forward while a watched app was in front: it is gone
         // this instant. The app keeps reporting itself as in front while it animates away, so
         // ignore it for a moment.
         if (stateChange && pkg != null && pkg in homePkgs && (currentPkg != null || covers.isNotEmpty())) {
-            if (now - openedAt < OPEN_GRACE_MS) {
+            if (now < graceUntil) {
                 // The home screen also reports itself while it animates an app open. Taking
                 // that for "left" pulled the covers down for half a second right after they
                 // went up. A real exit this early is caught by the watchdog instead.
-                Diag.log("home-screen event ${now - openedAt} ms after opening: ignored")
+                Diag.log("home-screen event while an app is opening: ignored")
                 return
             }
             optimisticUntil = 0L
@@ -283,7 +304,7 @@ class BlockerService : AccessibilityService() {
             if (currentPkg != null && currentPkg != pkg) remember()
             val justOpened = currentPkg != pkg
             currentPkg = pkg
-            if (justOpened) openedAt = now
+            if (justOpened) graceUntil = maxOf(graceUntil, now + OPEN_GRACE_MS)
             if (justOpened) {
                 // The app has just come to the front. Put its covers back where they were when
                 // it was left, before it has even finished drawing; the checks that follow
@@ -458,6 +479,8 @@ class BlockerService : AccessibilityService() {
             fbRecoverTries = 0
             fbFeedSeen = false
             fbKind = null
+            fbPrevSel = null
+            fbHomeTab = null
         }
         remember()
         currentPkg = null
@@ -492,7 +515,8 @@ class BlockerService : AccessibilityService() {
             }
             // No tabs: work out what this screen is rather than assume it was opened on
             // purpose. The reel player has a back arrow like any ordinary page.
-            when (val kind = facebookScreen(root)) {
+            fbHomeTab = found.firstOrNull { it.contentDescription?.toString()?.startsWith("Home, tab", ignoreCase = true) == true }
+            when (val kind = facebookScreen(root, found.size)) {
                 "reel", "story" -> {
                     act(FB, "fb:$kind-viewer") { back() }
                     return
@@ -506,7 +530,7 @@ class BlockerService : AccessibilityService() {
             if (fbSuspicious && facebookFeedEscaped(root)) return
             if (fbFeedSeen) {
                 // A feed stays covered even when it could not be scrolled back to the top.
-                loadTemplate(FB)?.let { setCovers(it.first, it.second) }
+                coverFacebookFeed(root)
                 return
             }
             if (holdingOptimistic()) return // reopening: not drawn yet
@@ -574,6 +598,8 @@ class BlockerService : AccessibilityService() {
     private var fbReadAt = 0L
     private var fbKind: String? = null
     private var fbFeedSeen = false
+    /** Facebook's Home tab as last found in the screen, visible or not. */
+    private var fbHomeTab: AccessibilityNodeInfo? = null
 
     /**
      * What kind of tab-less Facebook screen this is: "reel" (the full-screen video player),
@@ -585,7 +611,7 @@ class BlockerService : AccessibilityService() {
      * so it runs when the user has done something, and otherwise at most every 1.5 s; in
      * between the last answer stands.
      */
-    private fun facebookScreen(root: AccessibilityNodeInfo): String? {
+    private fun facebookScreen(root: AccessibilityNodeInfo, tabsInTree: Int): String? {
         val now = SystemClock.uptimeMillis()
         val since = now - fbReadAt
         if (fbKind != null && !(since > 1_500 || fbDirty && since > 400)) return fbKind
@@ -593,21 +619,46 @@ class BlockerService : AccessibilityService() {
         fbDirty = false
         val read = readScreen(root, 350)
         val labels = read.labels
+        // What a post in a feed carries, as seen on a real device: a "React" button, a
+        // "Comment, 3 comments" button, "Hide post" / "Hide ad", a "Reel" tile, the composer.
+        val postMarkers = labels.count {
+            it == "react" || it.startsWith("comment, ") || it == "hide post" || it == "hide ad" || it == "reel" ||
+                it.startsWith("like button") || it.startsWith("what's on your mind")
+        }
+        val replyBox = labels.any { it.startsWith("send message") || it.startsWith("send a message") || it.startsWith("reply to") }
+        val reactions = labels.count { it == "love" || it == "haha" || it == "wow" || it == "like" || it == "care" }
         val kind = when {
             // The reel / video player's comment box.
             labels.any { it.startsWith("add a comment") } -> "reel"
-            // The story viewer: a reply box, or the row of reactions, next to a close button.
-            labels.any { it.startsWith("send message") || it.startsWith("send a message") || it.startsWith("reply to") } &&
-                labels.any { it == "close" || it.startsWith("close") } -> "story"
-            labels.contains("love") && labels.contains("haha") && labels.any { it == "close" } -> "story"
-            // Several posts' Like buttons and no back arrow: a feed.
-            !read.hasBack && !read.typing && labels.count { it == "like" || it.startsWith("like button") } >= 2 -> "feed"
+            // The story viewer: its reply box, on a screen of its own (the main screen's tabs
+            // are not in it at all) or next to its row of reactions. It has no close button.
+            replyBox && (tabsInTree == 0 || reactions >= 2) -> "story"
+            // The Home feed scrolled far enough to hide its bars: the tabs are still in the
+            // screen but not showing, there is no back arrow, and at least one post is visible.
+            // One post is the normal case; waiting for two let the feed through for seconds.
+            tabsInTree > 0 && (fbPrevSel == null || fbPrevSel == "home") && !read.hasBack && !read.typing && postMarkers >= 1 -> "feed"
             else -> "other"
         }
-        if (kind != fbKind) Diag.log("fb screen = $kind")
+        if (kind != fbKind) Diag.log("fb screen = $kind (tabsInTree=$tabsInTree posts=$postMarkers reply=$replyBox reactions=$reactions back=${read.hasBack})")
         if (kind == "other") dumpOnce(FB, read)
         fbKind = kind
         return kind
+    }
+
+    /**
+     * Covers a scrolled feed completely. Its bars are hidden, so the usual cover (which leaves
+     * room for the header and the tab bar) would leave strips of feed showing.
+     */
+    private fun coverFacebookFeed(root: AccessibilityNodeInfo) {
+        val r = Rect()
+        val list = byId(root, FB, "list")
+        if (list != null) {
+            list.getBoundsInScreen(r)
+        } else {
+            root.getBoundsInScreen(r)
+            r.top = statusBarHeight()
+        }
+        if (r.height() > 100) setCovers(mapOf("fb:feed_full" to Rect(r)), barColors[FB] ?: 0xFFFFFFFF.toInt())
     }
 
     /**
@@ -618,28 +669,45 @@ class BlockerService : AccessibilityService() {
      */
     private fun facebookFeedEscaped(root: AccessibilityNodeInfo): Boolean {
         val typing = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null } catch (_: Exception) { false }
-        if (typing || hasBack(root) || fbRecoverTries >= 8) {
+        if (typing || hasBack(root) || fbRecoverTries >= 10) {
             // A page opened on purpose, or the bars are not coming back: stop, and do not
             // start again on this visit.
-            if (fbRecoverTries >= 8) Diag.log("fb: bars did not come back, giving up for this visit")
+            if (fbRecoverTries >= 10) Diag.log("fb: bars did not come back, giving up for this visit")
             fbSuspicious = false
             fbRecoverDone = true
             return false
         }
-        loadTemplate(FB)?.let { setCovers(it.first, it.second) }
+        coverFacebookFeed(root)
         val now = SystemClock.uptimeMillis()
         if (now - fbRecoverAt >= 300) {
             fbRecoverAt = now
             fbRecoverTries++
-            val list = fbScrollSource?.takeIf { it.refresh() && it.isScrollable } ?: firstScrollable(root)
-            val ok = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
-            if (fbRecoverTries == 1) {
-                Diag.log("fb: feed scrolled before its cover -> scrolling it back (ok=$ok)")
-                countBlock(FB)
+            // The feed's own list (its id is "list"); the first scrollable thing on the screen
+            // is a sideways pager, which cannot scroll up.
+            val list = byId(root, FB, "list")?.takeIf { it.isScrollable }
+                ?: fbScrollSource?.takeIf { it.refresh() && it.isScrollable && !sideways(it) }
+                ?: firstScrollable(root)
+            var how = "scrolled list up"
+            var ok = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+            if (!ok || fbRecoverTries >= 4) {
+                // Tapping Home while on Home jumps to the top and brings the bars back. The
+                // tab is hidden, not gone, and can still be pressed.
+                val home = fbHomeTab
+                if (home != null && home.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    ok = true
+                    how = "tapped hidden Home tab"
+                }
             }
+            if (fbRecoverTries == 1 || !ok) Diag.log("fb: feed scrolled past its bars -> $how (ok=$ok, try $fbRecoverTries)")
+            if (fbRecoverTries == 1) countBlock(FB)
         }
         handler.postDelayed({ scheduleCheck(urgent = true) }, 320)
         return true
+    }
+
+    private fun sideways(n: AccessibilityNodeInfo): Boolean {
+        val c = n.className?.toString() ?: return false
+        return "Horizontal" in c || "ViewPager" in c
     }
 
     /** A flat, bounded reading of a screen: what its visible controls call themselves. */
@@ -695,18 +763,21 @@ class BlockerService : AccessibilityService() {
     }
 
     private val dumped = HashSet<Int>()
+    private val dumpCount = HashMap<String, Int>()
 
     /**
      * Writes a screen this service did not recognise to the log, once per distinct screen and
-     * only a few per run. Reading the log after reproducing a problem then shows exactly what
+     * only a few per app per run. Reading the log after reproducing a problem then shows what
      * that screen looks like from here, which is what a new rule is written from.
      */
     private fun dumpOnce(pkg: String, read: ScreenRead) {
-        if (dumped.size >= 6 || read.lines.isEmpty()) return
+        val n = dumpCount[pkg] ?: 0
+        if (n >= 5 || read.lines.isEmpty()) return
         // The same screen with different text on it is still the same screen.
-        val shape = read.lines.joinToString("|") { it.substringBefore(" [").replace(Regex("<\\d+>"), "<n>") }.hashCode()
+        val shape = (pkg + read.lines.joinToString("|") { it.substringBefore(" [").replace(Regex("<\\d+>"), "<n>") }).hashCode()
         if (!dumped.add(shape)) return
-        Diag.log("unrecognised $pkg screen #${dumped.size} (${read.lines.size} items):")
+        dumpCount[pkg] = n + 1
+        Diag.log("unrecognised $pkg screen #${n + 1} (${read.lines.size} items):")
         for (line in read.lines) Diag.log("  $line")
     }
 
@@ -719,7 +790,7 @@ class BlockerService : AccessibilityService() {
         while (queue.isNotEmpty() && seen < 300) {
             val n = queue.removeFirst()
             seen++
-            if (n.isScrollable && n.isVisibleToUser) {
+            if (n.isScrollable && n.isVisibleToUser && !sideways(n)) {
                 n.getBoundsInScreen(r)
                 if (r.height() > minHeight) return n
             }
@@ -791,9 +862,12 @@ class BlockerService : AccessibilityService() {
                             sampleFails[pkg] = (sampleFails[pkg] ?: 0) + 1
                         }
                         if (soft != null) {
-                            // Three points on the edges of the tab, away from its icon.
+                            // Points on the side edges of the tab: away from its icon in the
+                            // middle and from the divider lines along its top and bottom.
                             val points = listOf(
-                                r.left + 3 to r.bottom - 4, r.right - 3 to r.bottom - 4, r.left + 3 to r.top + r.height() / 6,
+                                r.left + 4 to r.centerY(), r.right - 4 to r.centerY(),
+                                r.left + 4 to r.top + r.height() / 3, r.right - 4 to r.top + r.height() / 3,
+                                r.left + 4 to r.bottom - r.height() / 3,
                             ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
                                 .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
                             val color = points.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
@@ -908,14 +982,6 @@ class BlockerService : AccessibilityService() {
             lastShown[shownFor] = Triple(HashMap(wanted), color, SystemClock.uptimeMillis())
             if (!holdingOptimistic()) saveTemplate(shownFor, wanted, color)
         }
-        val it = covers.entries.iterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            if (e.key !in wanted) {
-                try { wm.removeViewImmediate(e.value.view) } catch (_: Exception) {}
-                it.remove()
-            }
-        }
         for ((key, r) in wanted) {
             val existing = covers[key]
             try {
@@ -934,6 +1000,16 @@ class BlockerService : AccessibilityService() {
                 }
             } catch (e: Exception) {
                 Diag.log("cover $key failed: $e")
+            }
+        }
+        // Old covers come down only after the new ones are up, so swapping one cover for
+        // another never shows what is underneath.
+        val it = covers.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key !in wanted) {
+                try { wm.removeViewImmediate(e.value.view) } catch (_: Exception) {}
+                it.remove()
             }
         }
         if (covers.isNotEmpty()) startWatchdog()
@@ -1580,6 +1656,9 @@ class BlockerService : AccessibilityService() {
         /** Instagram's story viewer. */
         private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
         private const val OPEN_GRACE_MS = 1_200L
+        private const val PRE_OPEN_MS = 2_500L
+        /** What the home screen calls each watched app's icon. */
+        private val HOME_LABELS = mapOf("facebook" to FB, "instagram" to IG, "youtube" to YT)
         private val REEL_PLAYER_IDS = listOf("clips_video_container", "clips_viewer_container", "clips_swipe_refresh_container")
         private val HEART_HINTS = listOf("notif", "activity", "news", "heart", "like")
         private val FB_HEADER_WORDS = listOf("Search", "Messaging", "Messenger", "Create")
@@ -1593,6 +1672,7 @@ class BlockerService : AccessibilityService() {
             "ig:feed_content" to CoverSpec(R.drawable.ic_cover_heart, "Feed is off", "Nothing to scroll here.", "Notifications"),
             "ig:explore_content" to CoverSpec(R.drawable.ic_cover_search, "Explore is off", "Use the search bar above to find people."),
             "fb:feed_content" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Search is at the top."),
+            "fb:feed_full" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Taking you back to the top."),
         )
 
         private val SHORTS_IDS = listOf("reel_recycler", "reel_player_page_container", "reel_watch_fragment_root")
