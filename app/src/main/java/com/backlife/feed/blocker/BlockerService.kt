@@ -160,6 +160,11 @@ class BlockerService : AccessibilityService() {
                     t == AccessibilityEvent.TYPE_VIEW_SCROLLED || t == AccessibilityEvent.TYPE_VIEW_SELECTED)
             ) {
                 fbDirty = true
+                // A tap on one of Facebook's tabs says which tab is showing, sooner than the
+                // screen can be read. Without it, Friends -> Home -> scroll at once left the
+                // service believing it was still on Friends, and the feed went unrecognised.
+                val tapped = (event.contentDescription ?: event.text?.joinToString(" "))?.toString()
+                if (tapped != null) FB_TAB.find(tapped)?.let { fbPrevSel = it.groupValues[1].trim().lowercase() }
             }
             if (pkg == FB && t == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 fbScrolled = true
@@ -625,6 +630,9 @@ class BlockerService : AccessibilityService() {
             it == "react" || it.startsWith("comment, ") || it == "hide post" || it == "hide ad" || it == "reel" ||
                 it.startsWith("like button") || it.startsWith("what's on your mind")
         }
+        // Things only the Home feed has, whichever tab was last seen: the row of stories, ads,
+        // and reel tiles. (The composer is not one of them; a profile has it too.)
+        val homeOnly = labels.any { it.contains("'s story") || it == "hide ad" || it == "reel" || it == "create story" }
         val replyBox = labels.any { it.startsWith("send message") || it.startsWith("send a message") || it.startsWith("reply to") }
         val reactions = labels.count { it == "love" || it == "haha" || it == "wow" || it == "like" || it == "care" }
         val kind = when {
@@ -636,10 +644,11 @@ class BlockerService : AccessibilityService() {
             // The Home feed scrolled far enough to hide its bars: the tabs are still in the
             // screen but not showing, there is no back arrow, and at least one post is visible.
             // One post is the normal case; waiting for two let the feed through for seconds.
-            tabsInTree > 0 && (fbPrevSel == null || fbPrevSel == "home") && !read.hasBack && !read.typing && postMarkers >= 1 -> "feed"
+            tabsInTree > 0 && !read.hasBack && !read.typing &&
+                (homeOnly || (fbPrevSel == null || fbPrevSel == "home") && postMarkers >= 1) -> "feed"
             else -> "other"
         }
-        if (kind != fbKind) Diag.log("fb screen = $kind (tabsInTree=$tabsInTree posts=$postMarkers reply=$replyBox reactions=$reactions back=${read.hasBack})")
+        if (kind != fbKind) Diag.log("fb screen = $kind (tabsInTree=$tabsInTree posts=$postMarkers homeOnly=$homeOnly prev=$fbPrevSel reply=$replyBox reactions=$reactions back=${read.hasBack})")
         if (kind == "other") dumpOnce(FB, read)
         fbKind = kind
         return kind
