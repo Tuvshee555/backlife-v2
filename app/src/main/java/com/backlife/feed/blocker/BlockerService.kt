@@ -122,6 +122,8 @@ class BlockerService : AccessibilityService() {
     /** Just after leaving: the app is still animating away and must not be covered again. */
     private var holdOffUntil = 0L
     private var lastCheckAt = 0L
+    /** When the watched app in front came to the front. */
+    private var openedAt = 0L
     private var checkDueAt = 0L
     /** How many looks in a row found the screen reading the same. */
     private var stableChecks = 0
@@ -154,6 +156,11 @@ class BlockerService : AccessibilityService() {
         val stateChange = t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 
         if (pkg == IG || pkg == YT || pkg == FB) {
+            if (pkg == FB && (stateChange || t == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                    t == AccessibilityEvent.TYPE_VIEW_SCROLLED || t == AccessibilityEvent.TYPE_VIEW_SELECTED)
+            ) {
+                fbDirty = true
+            }
             if (pkg == FB && t == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 fbScrolled = true
                 fbScrollSource = try { event.source } catch (_: Exception) { null }
@@ -170,6 +177,13 @@ class BlockerService : AccessibilityService() {
         // this instant. The app keeps reporting itself as in front while it animates away, so
         // ignore it for a moment.
         if (stateChange && pkg != null && pkg in homePkgs && (currentPkg != null || covers.isNotEmpty())) {
+            if (now - openedAt < OPEN_GRACE_MS) {
+                // The home screen also reports itself while it animates an app open. Taking
+                // that for "left" pulled the covers down for half a second right after they
+                // went up. A real exit this early is caught by the watchdog instead.
+                Diag.log("home-screen event ${now - openedAt} ms after opening: ignored")
+                return
+            }
             optimisticUntil = 0L
             holdOffUntil = now + HOLD_OFF_MS
             Diag.log("left to home screen ($pkg)")
@@ -269,6 +283,7 @@ class BlockerService : AccessibilityService() {
             if (currentPkg != null && currentPkg != pkg) remember()
             val justOpened = currentPkg != pkg
             currentPkg = pkg
+            if (justOpened) openedAt = now
             if (justOpened) {
                 // The app has just come to the front. Put its covers back where they were when
                 // it was left, before it has even finished drawing; the checks that follow
@@ -441,6 +456,8 @@ class BlockerService : AccessibilityService() {
             fbSuspicious = false
             fbRecoverDone = false
             fbRecoverTries = 0
+            fbFeedSeen = false
+            fbKind = null
         }
         remember()
         currentPkg = null
@@ -473,7 +490,25 @@ class BlockerService : AccessibilityService() {
                 fbTabsSeen = false
                 if (fbScrolled && fbPrevSel == "home" && !fbRecoverDone) fbSuspicious = true
             }
+            // No tabs: work out what this screen is rather than assume it was opened on
+            // purpose. The reel player has a back arrow like any ordinary page.
+            when (val kind = facebookScreen(root)) {
+                "reel", "story" -> {
+                    act(FB, "fb:$kind-viewer") { back() }
+                    return
+                }
+                "feed" -> {
+                    fbFeedSeen = true
+                    if (!fbRecoverDone) fbSuspicious = true
+                }
+                "other" -> fbFeedSeen = false
+            }
             if (fbSuspicious && facebookFeedEscaped(root)) return
+            if (fbFeedSeen) {
+                // A feed stays covered even when it could not be scrolled back to the top.
+                loadTemplate(FB)?.let { setCovers(it.first, it.second) }
+                return
+            }
             if (holdingOptimistic()) return // reopening: not drawn yet
             setCovers(emptyMap(), 0)
             return
@@ -486,6 +521,8 @@ class BlockerService : AccessibilityService() {
         fbSuspicious = false
         fbRecoverDone = false
         fbRecoverTries = 0
+        fbFeedSeen = false
+        fbKind = null
         note("fb tabs=" + tabs.keys.joinToString("|") { if (it == sel) "$it*" else it })
 
         val wanted = HashMap<String, Rect>()
@@ -532,6 +569,46 @@ class BlockerService : AccessibilityService() {
     private var fbScrollSource: AccessibilityNodeInfo? = null
     private var fbRecoverAt = 0L
     private var fbRecoverTries = 0
+    /** The user tapped, scrolled or changed screen in Facebook since its screen was last read. */
+    private var fbDirty = true
+    private var fbReadAt = 0L
+    private var fbKind: String? = null
+    private var fbFeedSeen = false
+
+    /**
+     * What kind of tab-less Facebook screen this is: "reel" (the full-screen video player),
+     * "story", "feed" (a list of posts with no way back, i.e. Home scrolled far enough to hide
+     * its bars) or "other" (search, a profile, a post, a chat...).
+     *
+     * Facebook has no view ids and draws most of its screen itself, so the only way to tell is
+     * to walk the screen and read what its controls call themselves. That walk is not cheap,
+     * so it runs when the user has done something, and otherwise at most every 1.5 s; in
+     * between the last answer stands.
+     */
+    private fun facebookScreen(root: AccessibilityNodeInfo): String? {
+        val now = SystemClock.uptimeMillis()
+        val since = now - fbReadAt
+        if (fbKind != null && !(since > 1_500 || fbDirty && since > 400)) return fbKind
+        fbReadAt = now
+        fbDirty = false
+        val read = readScreen(root, 350)
+        val labels = read.labels
+        val kind = when {
+            // The reel / video player's comment box.
+            labels.any { it.startsWith("add a comment") } -> "reel"
+            // The story viewer: a reply box, or the row of reactions, next to a close button.
+            labels.any { it.startsWith("send message") || it.startsWith("send a message") || it.startsWith("reply to") } &&
+                labels.any { it == "close" || it.startsWith("close") } -> "story"
+            labels.contains("love") && labels.contains("haha") && labels.any { it == "close" } -> "story"
+            // Several posts' Like buttons and no back arrow: a feed.
+            !read.hasBack && !read.typing && labels.count { it == "like" || it.startsWith("like button") } >= 2 -> "feed"
+            else -> "other"
+        }
+        if (kind != fbKind) Diag.log("fb screen = $kind")
+        if (kind == "other") dumpOnce(FB, read)
+        fbKind = kind
+        return kind
+    }
 
     /**
      * The Home feed was scrolled before its cover was up, which hides Facebook's bars and with
@@ -563,6 +640,74 @@ class BlockerService : AccessibilityService() {
         }
         handler.postDelayed({ scheduleCheck(urgent = true) }, 320)
         return true
+    }
+
+    /** A flat, bounded reading of a screen: what its visible controls call themselves. */
+    private class ScreenRead(val labels: List<String>, val lines: List<String>, val hasBack: Boolean, val typing: Boolean)
+
+    private fun readScreen(root: AccessibilityNodeInfo, maxNodes: Int): ScreenRead {
+        val labels = ArrayList<String>()
+        val lines = ArrayList<String>()
+        var hasBack = false
+        var typing = false
+        val topLimit = resources.displayMetrics.heightPixels / 5
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        val r = Rect()
+        var seen = 0
+        while (queue.isNotEmpty() && seen < maxNodes) {
+            val n = queue.removeFirst()
+            seen++
+            if (!n.isVisibleToUser) continue // nothing under an invisible node is on screen
+            val label = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
+            val id = n.viewIdResourceName?.substringAfter(":id/")
+            if (label.isNotEmpty() && label.length <= 80) {
+                val low = label.lowercase()
+                labels.add(low)
+                if (low == "back") {
+                    n.getBoundsInScreen(r)
+                    if (r.top < topLimit) hasBack = true
+                }
+            }
+            if (n.isEditable && n.isFocused) typing = true
+            if (lines.size < 45 && (id != null || label.isNotEmpty() || n.isClickable || n.isScrollable)) {
+                n.getBoundsInScreen(r)
+                // For the log: names of controls are kept, anything longer or not a control
+                // is replaced by its length.
+                val shown = when {
+                    label.isEmpty() -> ""
+                    (n.isClickable || n.isEditable) && label.length <= 28 -> "\"$label\""
+                    else -> "<${label.length}>"
+                }
+                lines.add(
+                    (n.className?.toString()?.substringAfterLast('.') ?: "?") + (if (id != null) "#$id" else "") +
+                        (if (shown.isEmpty()) "" else " $shown") +
+                        (if (n.isClickable) " C" else "") + (if (n.isScrollable) " R" else "") + (if (n.isEditable) " E" else "") +
+                        " [${r.left},${r.top} ${r.right},${r.bottom}]",
+                )
+            }
+            for (i in 0 until n.childCount) {
+                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(c)
+            }
+        }
+        return ScreenRead(labels, lines, hasBack, typing)
+    }
+
+    private val dumped = HashSet<Int>()
+
+    /**
+     * Writes a screen this service did not recognise to the log, once per distinct screen and
+     * only a few per run. Reading the log after reproducing a problem then shows exactly what
+     * that screen looks like from here, which is what a new rule is written from.
+     */
+    private fun dumpOnce(pkg: String, read: ScreenRead) {
+        if (dumped.size >= 6 || read.lines.isEmpty()) return
+        // The same screen with different text on it is still the same screen.
+        val shape = read.lines.joinToString("|") { it.substringBefore(" [").replace(Regex("<\\d+>"), "<n>") }.hashCode()
+        if (!dumped.add(shape)) return
+        Diag.log("unrecognised $pkg screen #${dumped.size} (${read.lines.size} items):")
+        for (line in read.lines) Diag.log("  $line")
     }
 
     private fun firstScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -1095,8 +1240,28 @@ class BlockerService : AccessibilityService() {
 
         // No reels at all: the full-screen reel player closes wherever it was opened from,
         // including reels sent in a chat.
-        if (viewer != null) act(IG, "ig:reel-player") { back() }
+        if (viewer != null) {
+            act(IG, "ig:reel-player") { back() }
+            return
+        }
+
+        // Screens without the tab bar: the story viewer closes too. (Instagram's own name for
+        // stories in its view ids is "reel".) Anything else unknown is logged once.
+        if (sel == "none") {
+            val story = IG_STORY_IDS.firstOrNull { byId(root, IG, it) != null }
+            if (story != null) {
+                act(IG, "ig:story-viewer($story)") { back() }
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            if (now - igReadAt > 2_500 && byId(root, IG, "row_thread_composer_edittext") == null) {
+                igReadAt = now
+                dumpOnce(IG, readScreen(root, 200))
+            }
+        }
     }
+
+    private var igReadAt = 0L
 
     /**
      * The Notifications button on the Home cover. Instagram's own heart button sits in a top
@@ -1412,6 +1577,9 @@ class BlockerService : AccessibilityService() {
         private const val LOOP_LIMIT = 7
 
         /** Instagram's full-screen reel player. */
+        /** Instagram's story viewer. */
+        private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
+        private const val OPEN_GRACE_MS = 1_200L
         private val REEL_PLAYER_IDS = listOf("clips_video_container", "clips_viewer_container", "clips_swipe_refresh_container")
         private val HEART_HINTS = listOf("notif", "activity", "news", "heart", "like")
         private val FB_HEADER_WORDS = listOf("Search", "Messaging", "Messenger", "Create")
