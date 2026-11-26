@@ -174,7 +174,10 @@ class BlockerService : AccessibilityService() {
             }
             // A tap, a tab change or a new screen is the user doing something: look promptly.
             // Everything else (a playing video redrawing itself) can wait its turn.
-            scheduleCheck(urgent = stateChange || t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SELECTED)
+            val touched = stateChange || t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SELECTED
+            val ytScroll = pkg == YT && t == AccessibilityEvent.TYPE_VIEW_SCROLLED
+            if (pkg == YT && (touched || ytScroll)) ytDirty = true
+            scheduleCheck(urgent = touched || ytScroll)
             return
         }
 
@@ -1054,7 +1057,14 @@ class BlockerService : AccessibilityService() {
     }
 
     /** What a big cover shows. */
-    private class CoverSpec(val icon: Int, val title: String, val subtitle: String, val button: String? = null)
+    private class CoverSpec(
+        val icon: Int,
+        val title: String,
+        val subtitle: String,
+        val button: String? = null,
+        /** One quiet line at the top instead of the full layout: for covers that can be short. */
+        val compact: Boolean = false,
+    )
 
     /**
      * Small covers are plain patches. Big ones are laid out like an empty page of the app:
@@ -1065,6 +1075,19 @@ class BlockerService : AccessibilityService() {
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        if (spec.compact) {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
+                setPadding(dp(24), dp(18), dp(24), 0)
+                addView(TextView(this@BlockerService).apply {
+                    tag = "label"
+                    text = spec.title
+                    gravity = Gravity.CENTER
+                    textSize = 13f
+                })
+            }
+        }
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1162,6 +1185,9 @@ class BlockerService : AccessibilityService() {
     /** Remember what an app's home screen needs covered, once it is seen at full size. */
     private fun saveTemplate(pkg: String, wanted: Map<String, Rect>, color: Int) {
         val w = resources.displayMetrics.widthPixels
+        // For YouTube only the tab patches: the cover over a video's suggestions belongs to
+        // the watch page and must not be put up when the app opens.
+        val wanted = if (pkg == YT) wanted.filterKeys { it.startsWith("yt:tab") } else wanted
         val isHome = when (pkg) {
             YT -> wanted.values.any { it.left == 0 }
             else -> wanted.entries.any { it.key.endsWith("feed_content") && it.value.left == 0 && it.value.right == w }
@@ -1521,7 +1547,11 @@ class BlockerService : AccessibilityService() {
                 if (i != youIndex) coverRect(t)?.let { wanted["yt:tab$i"] = it }
             }
         }
+        // Under a playing video: the list of suggested videos is covered, from the first
+        // suggestion down. The title, description, like and comments above it stay usable.
+        val onWatchPage = youtubeSuggestions(root)?.let { wanted["yt:suggestions"] = it; true } ?: (ytWatchList != null)
         setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
+        if (onWatchPage) youtubeAutoplayOff(root)
 
         if (shortsId != null) {
             act(YT, "yt:shorts($shortsId)") {
@@ -1534,6 +1564,103 @@ class BlockerService : AccessibilityService() {
                 if (click(you)) "tapped ${labels[youIndex]}" else "tap failed"
             }
         }
+    }
+
+    // The page a video plays on.
+    private var ytDirty = true
+    private var ytScanAt = 0L
+    private var ytSuggest: Rect? = null
+    private var ytWatchList: AccessibilityNodeInfo? = null
+    private var ytLoggedList = false
+    private var ytLoggedHits = false
+
+    /**
+     * Where the suggested videos under a playing video start, as a rectangle to cover, or null
+     * when none are on screen. They sit in the list under the player (id "watch_list"), below
+     * the video's own title and buttons, and each announces itself as "... - play video".
+     *
+     * Walking that list costs the YouTube app some time, so it is done when the user has
+     * scrolled or tapped, and otherwise at most every two seconds.
+     */
+    private fun youtubeSuggestions(root: AccessibilityNodeInfo): Rect? {
+        val list = byId(root, YT, "watch_list")
+        ytWatchList = list
+        if (list == null) {
+            ytSuggest = null
+            return null
+        }
+        val now = SystemClock.uptimeMillis()
+        val since = now - ytScanAt
+        if (!(since > 2_000 || ytDirty && since > 150)) return ytSuggest
+        ytScanAt = now
+        ytDirty = false
+
+        val area = Rect()
+        list.getBoundsInScreen(area)
+        var top = Int.MAX_VALUE
+        var hits = 0
+        val tails = LinkedHashSet<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(list)
+        val r = Rect()
+        var seen = 0
+        while (queue.isNotEmpty() && seen < 250) {
+            val n = queue.removeFirst()
+            seen++
+            if (!n.isVisibleToUser) continue
+            val desc = n.contentDescription?.toString()
+            if (desc != null) {
+                val low = desc.lowercase()
+                if (desc.length > 30 && tails.size < 8) tails.add(desc.takeLast(24))
+                if (low.endsWith("play video") || "- play video" in low || low.endsWith("play short") || "- play short" in low) {
+                    n.getBoundsInScreen(r)
+                    if (r.height() > 30) {
+                        top = minOf(top, r.top)
+                        hits++
+                    }
+                    continue // a suggestion: no need to look inside it
+                }
+            }
+            for (i in 0 until n.childCount) {
+                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(c)
+            }
+        }
+        // For tuning: what this page looked like the first time, and the first time
+        // suggestions were found. Only the endings of the descriptions are logged.
+        if (!ytLoggedList || hits > 0 && !ytLoggedHits) {
+            ytLoggedList = true
+            if (hits > 0) ytLoggedHits = true
+            Diag.log("yt watch page: list [${area.left},${area.top} ${area.right},${area.bottom}] suggestions=$hits walked=$seen endings=$tails")
+        }
+        ytSuggest = if (hits > 0) {
+            Rect(area.left, maxOf(top, area.top), area.right, area.bottom).takeIf { it.height() > 40 }
+        } else {
+            null
+        }
+        return ytSuggest
+    }
+
+    private var ytAutoplayAt = 0L
+    private var ytAutoplayTries = 0
+
+    /** Keeps "autoplay next video" off: when the player shows its switch as on, press it. */
+    private fun youtubeAutoplayOff(root: AccessibilityNodeInfo) {
+        val now = SystemClock.uptimeMillis()
+        if (now - ytAutoplayAt < 1_500) return
+        ytAutoplayAt = now
+        val on = try {
+            root.findAccessibilityNodeInfosByText("Autoplay is on")?.firstOrNull { it.isVisibleToUser }
+        } catch (_: Exception) {
+            null
+        }
+        if (on == null) {
+            ytAutoplayTries = 0
+            return
+        }
+        if (ytAutoplayTries >= 3) return // pressing it is not turning it off; stop poking
+        ytAutoplayTries++
+        Diag.log("yt: autoplay was on -> " + (if (click(on)) "switched off" else "could not press the switch"))
     }
 
     private fun tabsOf(bar: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
@@ -1710,6 +1837,7 @@ class BlockerService : AccessibilityService() {
             "ig:feed_content" to CoverSpec(R.drawable.ic_cover_heart, "Feed is off", "Nothing to scroll here.", "Notifications"),
             "ig:explore_content" to CoverSpec(R.drawable.ic_cover_search, "Explore is off", "Use the search bar above to find people."),
             "fb:feed_content" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Search is at the top."),
+            "yt:suggestions" to CoverSpec(R.drawable.ic_cover_search, "Suggested videos are off", "", compact = true),
             "fb:feed_full" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Taking you back to the top."),
         )
 
