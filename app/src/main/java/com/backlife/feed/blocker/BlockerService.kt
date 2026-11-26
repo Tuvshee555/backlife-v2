@@ -1547,9 +1547,9 @@ class BlockerService : AccessibilityService() {
                 if (i != youIndex) coverRect(t)?.let { wanted["yt:tab$i"] = it }
             }
         }
-        // Under a playing video: the list of suggested videos is covered, from the first
-        // suggestion down. The title, description, like and comments above it stay usable.
-        val onWatchPage = youtubeSuggestions(root)?.let { wanted["yt:suggestions"] = it; true } ?: (ytWatchList != null)
+        // Under a playing video: everything below the player is covered, so the suggested
+        // videos can neither be seen nor scrolled into view.
+        val onWatchPage = youtubeSuggestions(root)?.let { wanted["yt:below_player"] = it; true } ?: (ytWatchList != null)
         setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
         if (onWatchPage) youtubeAutoplayOff(root)
 
@@ -1568,77 +1568,24 @@ class BlockerService : AccessibilityService() {
 
     // The page a video plays on.
     private var ytDirty = true
-    private var ytScanAt = 0L
-    private var ytSuggest: Rect? = null
     private var ytWatchList: AccessibilityNodeInfo? = null
-    private var ytLoggedList = false
-    private var ytLoggedHits = false
 
     /**
-     * Where the suggested videos under a playing video start, as a rectangle to cover, or null
-     * when none are on screen. They sit in the list under the player (id "watch_list"), below
-     * the video's own title and buttons, and each announces itself as "... - play video".
+     * The whole area under a playing video, as a rectangle to cover, or null when no video
+     * page is showing. That area is one list (id "watch_list", confirmed on a device) holding
+     * the title, buttons and comments first and the suggested videos after them.
      *
-     * Walking that list costs the YouTube app some time, so it is done when the user has
-     * scrolled or tapped, and otherwise at most every two seconds.
+     * An earlier version covered only from the first suggestion down and moved with it. That
+     * was always a moment behind a fast scroll, long enough to tap a suggestion. A cover over
+     * the whole list has nothing to chase: there is nothing left to scroll.
      */
     private fun youtubeSuggestions(root: AccessibilityNodeInfo): Rect? {
         val list = byId(root, YT, "watch_list")
         ytWatchList = list
-        if (list == null) {
-            ytSuggest = null
-            return null
-        }
-        val now = SystemClock.uptimeMillis()
-        val since = now - ytScanAt
-        if (!(since > 2_000 || ytDirty && since > 150)) return ytSuggest
-        ytScanAt = now
-        ytDirty = false
-
+        if (list == null) return null
         val area = Rect()
         list.getBoundsInScreen(area)
-        var top = Int.MAX_VALUE
-        var hits = 0
-        val tails = LinkedHashSet<String>()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(list)
-        val r = Rect()
-        var seen = 0
-        while (queue.isNotEmpty() && seen < 250) {
-            val n = queue.removeFirst()
-            seen++
-            if (!n.isVisibleToUser) continue
-            val desc = n.contentDescription?.toString()
-            if (desc != null) {
-                val low = desc.lowercase()
-                if (desc.length > 30 && tails.size < 8) tails.add(desc.takeLast(24))
-                if (low.endsWith("play video") || "- play video" in low || low.endsWith("play short") || "- play short" in low) {
-                    n.getBoundsInScreen(r)
-                    if (r.height() > 30) {
-                        top = minOf(top, r.top)
-                        hits++
-                    }
-                    continue // a suggestion: no need to look inside it
-                }
-            }
-            for (i in 0 until n.childCount) {
-                val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
-                queue.add(c)
-            }
-        }
-        // For tuning: what this page looked like the first time, and the first time
-        // suggestions were found. Only the endings of the descriptions are logged.
-        if (!ytLoggedList || hits > 0 && !ytLoggedHits) {
-            ytLoggedList = true
-            if (hits > 0) ytLoggedHits = true
-            Diag.log("yt watch page: list [${area.left},${area.top} ${area.right},${area.bottom}] suggestions=$hits walked=$seen endings=$tails")
-        }
-        ytSuggest = if (hits > 0) {
-            Rect(area.left, maxOf(top, area.top), area.right, area.bottom).takeIf { it.height() > 40 }
-        } else {
-            null
-        }
-        return ytSuggest
+        return area.takeIf { it.height() > 100 && it.width() > 100 }
     }
 
     private var ytAutoplayAt = 0L
@@ -1837,7 +1784,7 @@ class BlockerService : AccessibilityService() {
             "ig:feed_content" to CoverSpec(R.drawable.ic_cover_heart, "Feed is off", "Nothing to scroll here.", "Notifications"),
             "ig:explore_content" to CoverSpec(R.drawable.ic_cover_search, "Explore is off", "Use the search bar above to find people."),
             "fb:feed_content" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Search is at the top."),
-            "yt:suggestions" to CoverSpec(R.drawable.ic_cover_search, "Suggested videos are off", "", compact = true),
+            "yt:below_player" to CoverSpec(R.drawable.ic_cover_search, "Just this video", "Suggested videos are off. Search for the next one."),
             "fb:feed_full" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Taking you back to the top."),
         )
 
