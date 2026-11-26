@@ -635,20 +635,34 @@ class BlockerService : AccessibilityService() {
         val homeOnly = labels.any { it.contains("'s story") || it == "hide ad" || it == "reel" || it == "create story" }
         val replyBox = labels.any { it.startsWith("send message") || it.startsWith("send a message") || it.startsWith("reply to") }
         val reactions = labels.count { it == "love" || it == "haha" || it == "wow" || it == "like" || it == "care" }
-        val kind = when {
+        // The feed's own full-height list. Asked for directly, so it does not depend on how far
+        // into a long screen the walk above got.
+        val hasList = byId(root, FB, "list")?.let { n ->
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            n.isScrollable && r.height() > resources.displayMetrics.heightPixels / 2
+        } == true
+        val prevHome = fbPrevSel == null || fbPrevSel == "home"
+        val plain = !read.hasBack && !read.typing // not a page opened on purpose
+        var kind = when {
             // The reel / video player's comment box.
             labels.any { it.startsWith("add a comment") } -> "reel"
             // The story viewer: its reply box, on a screen of its own (the main screen's tabs
             // are not in it at all) or next to its row of reactions. It has no close button.
             replyBox && (tabsInTree == 0 || reactions >= 2) -> "story"
-            // The Home feed scrolled far enough to hide its bars: the tabs are still in the
-            // screen but not showing, there is no back arrow, and at least one post is visible.
-            // One post is the normal case; waiting for two let the feed through for seconds.
-            tabsInTree > 0 && !read.hasBack && !read.typing &&
-                (homeOnly || (fbPrevSel == null || fbPrevSel == "home") && postMarkers >= 1) -> "feed"
+            // The Home feed scrolled far enough to hide its bars: the main screen's tabs are
+            // still there but not showing, and there is no back arrow. That alone is the
+            // evidence. Requiring a post's buttons to be found as well let the feed through
+            // whenever the walk did not reach them (a long screen, a row of reels).
+            tabsInTree > 0 && plain && (homeOnly || prevHome && (postMarkers >= 1 || hasList)) -> "feed"
+            // The same, should Facebook take the hidden tabs out of the screen altogether.
+            tabsInTree == 0 && plain && hasList && prevHome && (homeOnly || postMarkers >= 1) -> "feed"
             else -> "other"
         }
-        if (kind != fbKind) Diag.log("fb screen = $kind (tabsInTree=$tabsInTree posts=$postMarkers homeOnly=$homeOnly prev=$fbPrevSel reply=$replyBox reactions=$reactions back=${read.hasBack})")
+        // Once it is a feed it stays one until something says otherwise. What is on screen
+        // changes with every scroll; that must not be read as "no longer a feed".
+        if (kind == "other" && fbKind == "feed" && plain && !replyBox && (tabsInTree > 0 || hasList)) kind = "feed"
+        if (kind != fbKind) Diag.log("fb screen = $kind (tabsInTree=$tabsInTree posts=$postMarkers homeOnly=$homeOnly list=$hasList prev=$fbPrevSel reply=$replyBox reactions=$reactions back=${read.hasBack} typing=${read.typing})")
         if (kind == "other") dumpOnce(FB, read)
         fbKind = kind
         return kind
@@ -678,17 +692,17 @@ class BlockerService : AccessibilityService() {
      */
     private fun facebookFeedEscaped(root: AccessibilityNodeInfo): Boolean {
         val typing = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null } catch (_: Exception) { false }
-        if (typing || hasBack(root) || fbRecoverTries >= 10) {
-            // A page opened on purpose, or the bars are not coming back: stop, and do not
-            // start again on this visit.
-            if (fbRecoverTries >= 10) Diag.log("fb: bars did not come back, giving up for this visit")
+        if (typing || hasBack(root)) {
+            // A page opened on purpose: stop, and do not start again on this visit.
             fbSuspicious = false
             fbRecoverDone = true
             return false
         }
         coverFacebookFeed(root)
         val now = SystemClock.uptimeMillis()
-        if (now - fbRecoverAt >= 300) {
+        // Quick tries first; if the bars still are not back, keep at it, but slowly. The feed
+        // stays covered the whole time either way.
+        if (now - fbRecoverAt >= (if (fbRecoverTries < 10) 300L else 1_500L)) {
             fbRecoverAt = now
             fbRecoverTries++
             // The feed's own list (its id is "list"); the first scrollable thing on the screen
@@ -707,7 +721,9 @@ class BlockerService : AccessibilityService() {
                     how = "tapped hidden Home tab"
                 }
             }
-            if (fbRecoverTries == 1 || !ok) Diag.log("fb: feed scrolled past its bars -> $how (ok=$ok, try $fbRecoverTries)")
+            if (fbRecoverTries == 1 || fbRecoverTries == 10 || !ok && fbRecoverTries < 10) {
+                Diag.log("fb: feed scrolled past its bars -> $how (ok=$ok, try $fbRecoverTries)")
+            }
             if (fbRecoverTries == 1) countBlock(FB)
         }
         handler.postDelayed({ scheduleCheck(urgent = true) }, 320)
@@ -843,7 +859,10 @@ class BlockerService : AccessibilityService() {
      */
     private fun colorFor(pkg: String, fallback: Int, sampleFrom: Rect?): Int {
         val known = barColors[pkg]
-        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling) {
+        // A full cover lies over the very tab the colour is read from: the reading would be
+        // of the cover itself.
+        val fullCoverUp = covers.keys.any { it.endsWith("feed_full") }
+        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling && !fullCoverUp) {
             val now = SystemClock.uptimeMillis()
             val fails = (sampleFails[pkg] ?: 0).coerceAtMost(9)
             val wait = if (known != null) 10 * 60_000L else (1_500L shl fails).coerceAtMost(10 * 60_000L)
@@ -858,6 +877,9 @@ class BlockerService : AccessibilityService() {
     @androidx.annotation.RequiresApi(30)
     private fun sample(pkg: String, r: Rect) {
         sampling = true
+        // The screenshot arrives a moment later. If the screen has moved on by then (a story
+        // opening is black), the colour read would be of something else.
+        val screenThen = lastSignature
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
@@ -879,7 +901,14 @@ class BlockerService : AccessibilityService() {
                                 r.left + 4 to r.bottom - r.height() / 3,
                             ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
                                 .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
-                            val color = points.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+                            val best = points.groupingBy { it }.eachCount().maxByOrNull { it.value }
+                            val stillThere = lastSignature == screenThen && currentPkg == pkg && covers.keys.none { it.endsWith("feed_full") }
+                            // Trust it only if nearly every point agrees and the screen is the
+                            // one that was asked about.
+                            val color = if (best != null && best.value >= 4 && stillThere) best.key else null
+                            if (color == null && best != null) {
+                                Diag.log("colour sample discarded (agree=${best.value}/${points.size} sameScreen=$stillThere)")
+                            }
                             if (color == null) {
                                 Diag.log("colour sample: no points inside ${soft.width}x${soft.height} for $r")
                                 sampleFails[pkg] = (sampleFails[pkg] ?: 0) + 1
