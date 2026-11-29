@@ -187,9 +187,11 @@ class BlockerService : AccessibilityService() {
         if (pkg != null && pkg in homePkgs && t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val name = (event.contentDescription ?: event.text?.joinToString(" "))?.toString()?.trim()?.lowercase()
             val target = HOME_LABELS[name]
-            if (target != null && covers.isEmpty()) {
+            if (target != null && covers.isEmpty() && !NightBlock.isNight()) {
                 val put = loadTemplate(target)
                 if (put != null) {
+                    smallMode = false
+                    smallSince = 0L
                     currentPkg = target
                     graceUntil = now + PRE_OPEN_MS
                     optimisticUntil = now + PRE_OPEN_MS
@@ -309,6 +311,50 @@ class BlockerService : AccessibilityService() {
         val pkg = root?.packageName?.toString()
         if (pkg == IG || pkg == YT || pkg == FB) {
             if (now < holdOffUntil) return // still animating away
+
+            // A watched app shrunk into a floating window or a split screen. The phone then
+            // reports its contents at full size and merely shifted, so covers land in the
+            // wrong place (seen on the device). Covers are not used there at all: wherever
+            // one would be needed, the app is sent Back until it closes. See closeSmall().
+            // An app also reports odd bounds for a moment while it opens or closes, and a
+            // pop-up dialog is a small window too, so this only counts once it has lasted,
+            // and then only acts on screens that have something to hide.
+            val small = smallWindow(root)
+            if (small) {
+                if (smallSince == 0L || now - smallSeenAt > 700) smallSince = now
+                smallSeenAt = now
+            } else {
+                smallSince = 0L
+            }
+            val wasSmall = smallMode
+            smallMode = small && now - smallSince >= SMALL_WINDOW_MS
+            if (smallMode != wasSmall) {
+                val r = Rect()
+                root.getBoundsInScreen(r)
+                Diag.log("$pkg window ${if (smallMode) "is small" else "is full again"} [${r.left},${r.top} ${r.right},${r.bottom}]")
+            }
+            if (small && !smallMode) handler.postDelayed({ scheduleCheck(urgent = true) }, 300)
+
+            // Night: closed.
+            if (NightBlock.isNight()) {
+                if (covers.isNotEmpty()) clearCovers()
+                liveWanted = emptyMap()
+                when {
+                    // Home would leave a floating window on screen, still playing. Back closes it.
+                    smallMode -> act(pkg, "night:small-window") {
+                        toastOnce("Closed until ${NightBlock.ENDS}")
+                        back()
+                    }
+                    small -> Unit // opening, or a floating window: known in a moment
+                    else -> act(pkg, "night") {
+                        toastOnce("Closed until ${NightBlock.ENDS}")
+                        if (performGlobalAction(GLOBAL_ACTION_HOME)) "sent to the home screen" else "home failed"
+                    }
+                }
+                // Keep looking for as long as it stays in front.
+                handler.postDelayed({ scheduleCheck(urgent = true) }, 700)
+                return
+            }
             if (currentPkg != null && currentPkg != pkg) remember()
             val justOpened = currentPkg != pkg
             currentPkg = pkg
@@ -321,7 +367,7 @@ class BlockerService : AccessibilityService() {
                 // lands and where a wrong guess costs nothing but a brief flash.
                 val last = lastCovers[pkg]
                 val put = loadTemplate(pkg) ?: last?.takeIf { it.first.isNotEmpty() }
-                if (put != null && covers.isEmpty()) {
+                if (put != null && covers.isEmpty() && !small) {
                     // If it was last left on a screen without covers (a chat), let go sooner.
                     val hold = if (last != null && last.first.isEmpty()) 350L else OPTIMISTIC_MS
                     optimisticUntil = now + hold
@@ -340,6 +386,8 @@ class BlockerService : AccessibilityService() {
         } else {
             // Home screen, another app, notification shade... unless the app we just covered
             // is still on its way in.
+            smallMode = false
+            smallSince = 0L
             if (!holdingOptimistic()) leave()
             if (root != null && pkg != null && AdultLock.isOn()) {
                 try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
@@ -376,6 +424,15 @@ class BlockerService : AccessibilityService() {
             }
             pkg in AdultLock.BROWSERS -> {
                 val shown = browserAddress(root, pkg) ?: return
+                if (NightBlock.isNight() && NightBlock.isWatchedSite(shown)) {
+                    act(pkg, "night:browser") {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
+                        Toast.makeText(this, "Closed until ${NightBlock.ENDS}", Toast.LENGTH_SHORT).show()
+                        "left page"
+                    }
+                    return
+                }
                 if (AdultLock.isExplicit(shown)) {
                     act(pkg, "adult:browser") {
                         performGlobalAction(GLOBAL_ACTION_BACK)
@@ -444,6 +501,9 @@ class BlockerService : AccessibilityService() {
         fun has(word: String) = texts(word).isNotEmpty()
         fun exact(word: String) = texts(word).any { it.trim().equals(word, ignoreCase = true) }
 
+        // Changing the date, time or time zone (the night hours go by the phone's clock).
+        if (pkg !in homePkgs && (has("Set time automatically") || has("Automatic date"))) return "date-time"
+
         // Changing Private DNS.
         if (has("Private DNS provider hostname")) return "private-dns"
 
@@ -492,6 +552,8 @@ class BlockerService : AccessibilityService() {
         }
         remember()
         currentPkg = null
+        smallMode = false
+        smallSince = 0L
         clearCovers()
     }
 
@@ -543,6 +605,11 @@ class BlockerService : AccessibilityService() {
             }
             if (holdingOptimistic()) return // reopening: not drawn yet
             setCovers(emptyMap(), 0)
+            return
+        }
+        if (smallMode) {
+            note("fb small window, tabs showing")
+            closeSmall(FB)
             return
         }
         val sel = tabs.entries.firstOrNull { selected(it.value) }?.key
@@ -1016,6 +1083,10 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun setCovers(wanted: Map<String, Rect>, color: Int) {
+        if (smallMode && wanted.isNotEmpty()) {
+            closeSmall(currentPkg ?: return)
+            return
+        }
         liveWanted = wanted
         liveColor = color
         val shownFor = currentPkg
@@ -1237,6 +1308,63 @@ class BlockerService : AccessibilityService() {
     private fun night(): Boolean =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
+    private var smallSince = 0L
+    private var smallSeenAt = 0L
+    /** The watched app in front has been in a small window long enough to be sure. */
+    private var smallMode = false
+    private var lastToastAt = 0L
+
+    /**
+     * Is this app's window anything other than the whole screen? Seen on the device: a
+     * floating window reports its contents unscaled, 1080 wide, starting at the window's
+     * left edge, so it sticks out past the right of the screen. A split screen or a properly
+     * scaled window is simply smaller. Turned sideways the screen is still "full", so the
+     * comparison goes by the shape of the window itself.
+     */
+    private fun smallWindow(root: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        root.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        val a: Int
+        val b: Int
+        if (Build.VERSION.SDK_INT >= 30) {
+            val m = wm.maximumWindowMetrics.bounds
+            a = m.width(); b = m.height()
+        } else {
+            val p = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealSize(p)
+            a = p.x; b = p.y
+        }
+        if (a <= 0 || b <= 0) return false
+        val upright = r.width() <= r.height()
+        val fullW = if (upright) minOf(a, b) else maxOf(a, b)
+        val fullH = if (upright) maxOf(a, b) else minOf(a, b)
+        val slack = (12 * resources.displayMetrics.density).toInt()
+        return r.width().toLong() * r.height() * 100 < fullW.toLong() * fullH * 80 ||
+            r.left < -slack || r.top < -slack || r.right > fullW + slack || r.bottom > fullH + slack
+    }
+
+    /**
+     * In a small window: this screen has something that would be covered at full size, and
+     * covers cannot be placed, so the app is closed instead, one Back at a time.
+     */
+    private fun closeSmall(pkg: String) {
+        if (covers.isNotEmpty()) clearCovers()
+        liveWanted = emptyMap()
+        act(pkg, "small-window") {
+            toastOnce("BackLife: not available in a small window")
+            back()
+        }
+    }
+
+    private fun toastOnce(text: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastToastAt < 4_000) return
+        lastToastAt = now
+        try { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
+    }
+
     private fun statusBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (id > 0) resources.getDimensionPixelSize(id) else (24 * resources.displayMetrics.density).toInt()
@@ -1330,6 +1458,12 @@ class BlockerService : AccessibilityService() {
             byId(root, IG, "row_thread_composer_edittext") == null
         ) {
             return // reopening: not drawn yet (an open chat is recognised by its message box)
+        }
+        // Any screen with the tab bar has at least the Reels button to hide.
+        if (smallMode && viewer == null && listOf(feed, clips, search, direct, profile).any { it != null }) {
+            note("ig small window, tab bar showing")
+            closeSmall(IG)
+            return
         }
         val wanted = HashMap<String, Rect>()
         // The Reels button is hidden. Home and Search stay: Home leads to notifications,
@@ -1539,6 +1673,12 @@ class BlockerService : AccessibilityService() {
         val you = if (tabs.size >= 3 && youIndex >= 0) tabs[youIndex] else null
 
         if (holdingOptimistic() && you == null && shortsId == null) return // reopening: not drawn yet
+
+        // The bottom bar or a video page: both need covers.
+        if (smallMode && shortsId == null && (tabs.size >= 3 || byId(root, YT, "watch_list") != null)) {
+            closeSmall(YT)
+            return
+        }
 
         // Hide every bottom-bar button except You.
         val wanted = HashMap<String, Rect>()
@@ -1768,6 +1908,7 @@ class BlockerService : AccessibilityService() {
         /** Instagram's story viewer. */
         private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
         private const val OPEN_GRACE_MS = 1_200L
+        private const val SMALL_WINDOW_MS = 900L
         private const val PRE_OPEN_MS = 2_500L
         /** What the home screen calls each watched app's icon. */
         private val HOME_LABELS = mapOf("facebook" to FB, "instagram" to IG, "youtube" to YT)

@@ -11,8 +11,8 @@ android {
         applicationId = "com.backlife.feed"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "3.3.1"
+        versionCode = 27
+        versionName = "3.4.0"
     }
 
     signingConfigs {

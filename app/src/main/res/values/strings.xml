@@ -31,6 +31,8 @@
     <string name="blocker_copy">Copy report</string>
     <string name="blocker_clear">Clear report</string>
 
+    <string name="night_title">Closed for the night</string>
+    <string name="night_body">Instagram, YouTube and Facebook open again at %1$s.</string>
     <string name="limit_title">Time\'s up for %1$s today</string>
     <string name="limit_body">You set a daily limit of %1$d minutes. It resets at midnight.</string>
     <string name="limit_open_settings">Change limit</string>

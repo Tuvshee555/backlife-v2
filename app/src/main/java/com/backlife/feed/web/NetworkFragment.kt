@@ -34,6 +34,7 @@ import androidx.webkit.WebViewFeature
 import com.backlife.feed.MainActivity
 import com.backlife.feed.Network
 import com.backlife.feed.R
+import com.backlife.feed.blocker.NightBlock
 import com.backlife.feed.databinding.FragmentNetworkBinding
 import com.backlife.feed.filters.FilterScript
 import com.backlife.feed.prefs.Prefs
@@ -326,12 +327,18 @@ class NetworkFragment : Fragment() {
 
     private fun checkLimit() {
         val bb = _b ?: return
+        val night = NightBlock.isNight()
         val over = Usage.overLimit(network)
-        if (over) {
+        if (night || over) {
             if (!isOverLimitShown()) {
-                Usage.markExceeded(LocalDate.now())
-                bb.limitTitle.text = getString(R.string.limit_title, network.label)
-                bb.limitBody.text = getString(R.string.limit_body, Prefs.limitMinutes(network))
+                if (night) {
+                    bb.limitTitle.text = getString(R.string.night_title)
+                    bb.limitBody.text = getString(R.string.night_body, NightBlock.ENDS)
+                } else {
+                    Usage.markExceeded(LocalDate.now())
+                    bb.limitTitle.text = getString(R.string.limit_title, network.label)
+                    bb.limitBody.text = getString(R.string.limit_body, Prefs.limitMinutes(network))
+                }
                 bb.limitOverlay.visibility = View.VISIBLE
                 webView?.onPause()
             }

@@ -66,6 +66,19 @@ The detection rules live in `blocker/BlockerService.kt` and depend on view ids i
 apps, which change between app versions. The Blocker tab can capture a screen and share a
 report (layout and decisions, on-screen text masked) for fixing them.
 
+## Night block and small windows
+
+- **22:00 to 06:00** (fixed in `blocker/NightBlock.kt`): Instagram, YouTube and Facebook are
+  sent to the home screen when opened, this app's own tabs show "Closed for the night", and
+  while the adult lock is on their websites are closed in browsers and the date/time settings
+  screen is guarded, since the hours go by the phone's clock.
+- **Small windows:** a watched app in a floating window or split screen reports its contents
+  at full size and merely shifted, so covers land in the wrong place. No covers are drawn
+  there; any screen that would need one (a tab bar, a video page) is sent Back until the app
+  closes. A floating window that is never touched is not seen: the service only reads the
+  window in use. At night a floating window gets Back rather than Home, which would leave it
+  playing.
+
 ## Adult content lock
 
 Turned on from the Blocker tab (needs the same `WRITE_SECURE_SETTINGS` grant as auto-repair):
