@@ -243,7 +243,7 @@ class BlockerService : AccessibilityService() {
                 else -> false
             }
             if (watch) {
-                scheduleCheck(urgent = stateChange)
+                scheduleCheck(urgent = stateChange, slow = true)
                 return
             }
         }
@@ -304,9 +304,10 @@ class BlockerService : AccessibilityService() {
      * stutter. While the screen keeps reading the same, look less often; an [urgent] event
      * (a tap, a new screen) is looked at promptly.
      */
-    private fun scheduleCheck(urgent: Boolean = false) {
+    private fun scheduleCheck(urgent: Boolean = false, slow: Boolean = false) {
         val gap = when {
             urgent -> URGENT_DELAY_MS
+            slow -> SLOW_DELAY_MS // a page being scrolled in a browser: no need to keep up with it
             stableChecks >= 3 -> STABLE_DELAY_MS
             else -> CHECK_DELAY_MS
         }
@@ -345,7 +346,8 @@ class BlockerService : AccessibilityService() {
         val pkg = root?.packageName?.toString()
         if (pkg == IG || pkg == YT || pkg == FB) {
             if (now < holdOffUntil) return // still animating away
-            dropFloat() // it is in front now; the small-window rule below deals with it
+            if (floatPkg == pkg) dropFloat() // in front now: the small-window rule below deals with it
+            if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat(pkg) // another watched app may be floating over this one
 
             // A watched app shrunk into a floating window or a split screen. The phone then
             // reports its contents at full size and merely shifted, so covers land in the
@@ -426,7 +428,7 @@ class BlockerService : AccessibilityService() {
             if (!holdingOptimistic()) leave()
             if (root != null && pkg != null) {
                 try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
-                if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat()
+                if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat(pkg)
             }
         }
     }
@@ -1421,14 +1423,14 @@ class BlockerService : AccessibilityService() {
     private var floatSeenAt = 0L
     private var floatScanAt = 0L
     private var floatTicking = false
+    private var floatPauses = 0
     private var lastPauseAt = 0L
 
     private val floatTick = object : Runnable {
         override fun run() {
             floatTicking = false
             try {
-                val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
-                if (front == IG || front == YT || front == FB) dropFloat() else scanFloat()
+                scanFloat(try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null })
             } catch (e: Throwable) {
                 Diag.log("float tick failed: $e")
                 dropFloat()
@@ -1436,7 +1438,8 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    private fun findFloat(): Pair<String, Rect>? {
+    /** A watched app other than the one in [front] showing in a small window. */
+    private fun findFloat(front: String?): Pair<String, Rect>? {
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         val night = NightBlock.isNight()
         for (w in list) {
@@ -1448,6 +1451,7 @@ class BlockerService : AccessibilityService() {
                 w.getBoundsInScreen(r)
                 if (!isSmallRect(r)) continue
                 val p = w.root?.packageName?.toString() ?: continue
+                if (p == front) continue // a pop-up of the app in use, not a floating app
                 if (p == IG || p == YT || p == FB) return p to r
             } catch (_: Throwable) {
             }
@@ -1455,10 +1459,10 @@ class BlockerService : AccessibilityService() {
         return null
     }
 
-    private fun scanFloat() {
+    private fun scanFloat(front: String?) {
         val now = SystemClock.uptimeMillis()
         floatScanAt = now
-        val found = if (now < holdOffUntil || now < graceUntil) null else findFloat()
+        val found = if (now < holdOffUntil || now < graceUntil) null else findFloat(front)
         if (found == null) {
             if (floatView != null || floatSince != 0L) dropFloat()
             return
@@ -1467,9 +1471,13 @@ class BlockerService : AccessibilityService() {
         if (floatSince == 0L || found.first != floatPkg || now - floatSeenAt > 2_000) {
             floatSince = now
             floatPkg = found.first
+            floatPauses = 0
         }
         floatSeenAt = now
-        if (now - floatSince >= FLOAT_MS) {
+        if (front == SYSTEM_UI) {
+            // The notification shade is down. A cover would sit on top of the notifications.
+            hideFloat()
+        } else if (now - floatSince >= FLOAT_MS) {
             showFloat(found.first, found.second)
             pauseMedia()
         }
@@ -1481,10 +1489,10 @@ class BlockerService : AccessibilityService() {
 
     private fun showFloat(pkg: String, r: Rect) {
         val dm = resources.displayMetrics
-        // Reported at full size and only shifted (see smallWindow): keep to what is on screen.
-        val big = maxOf(dm.widthPixels, dm.heightPixels) * 2
-        val box = Rect(r.left.coerceIn(0, big), r.top.coerceIn(0, big), r.right.coerceIn(0, big), r.bottom.coerceIn(0, big))
-        if (box.width() < 50 || box.height() < 50) return
+        // May be reported at full size and only shifted (see smallWindow): keep to the screen.
+        val box = Rect(r)
+        val screen = if (Build.VERSION.SDK_INT >= 30) Rect(wm.maximumWindowMetrics.bounds) else Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        if (!box.intersect(screen) || box.width() < 50 || box.height() < 50) return
         val params = coverParams(box).apply { flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE }
         try {
             val v = floatView
@@ -1511,23 +1519,31 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    private fun dropFloat() {
-        floatSince = 0L
-        floatPkg = null
+    private fun hideFloat() {
         val v = floatView ?: return
         floatView = null
         try { wm.removeViewImmediate(v) } catch (_: Throwable) {}
         Diag.log("float: cover removed")
     }
 
+    private fun dropFloat() {
+        floatSince = 0L
+        floatPkg = null
+        floatPauses = 0
+        hideFloat()
+    }
+
     /** Asks whatever is playing to pause, the way a headset button would. */
     private fun pauseMedia() {
+        // Twice at most for one floating window: the pause goes to whatever is playing, and
+        // that must not keep stopping someone's music while a silent window sits there.
         val now = SystemClock.uptimeMillis()
-        if (now - lastPauseAt < 5_000) return
+        if (floatPauses >= 2 || now - lastPauseAt < 5_000) return
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (!am.isMusicActive) return
             lastPauseAt = now
+            floatPauses++
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
             Diag.log("float: asked the player to pause")
@@ -1889,10 +1905,11 @@ class BlockerService : AccessibilityService() {
         // that swiping up brings in). Write a few of them to the log so rules can be made.
         val rootRect = Rect()
         root.getBoundsInScreen(rootRect)
-        if (rootRect.width() > rootRect.height() && (dumpCount[YT] ?: 0) < 8) {
+        if (rootRect.width() > rootRect.height() && ytDumpReads < 30 && (dumpCount[YT] ?: 0) < 8 && !isSmallRect(rootRect)) {
             val t = SystemClock.uptimeMillis()
             if (t - ytDumpAt > 2_500) {
                 ytDumpAt = t
+                ytDumpReads++ // each read walks YouTube's screen, so only so many per run
                 dumpOnce(YT, readScreen(root, 220), 8)
             }
         }
@@ -1937,6 +1954,7 @@ class BlockerService : AccessibilityService() {
     private var ytAutoplayAt = 0L
     private var ytAutoplayTries = 0
     private var ytDumpAt = 0L
+    private var ytDumpReads = 0
     private var ytReplay: AccessibilityNodeInfo? = null
     private var ytReplayScanAt = 0L
 
@@ -1947,6 +1965,13 @@ class BlockerService : AccessibilityService() {
     private fun youtubeEnded(root: AccessibilityNodeInfo, list: Rect?): Rect? {
         fun isReplay(n: AccessibilityNodeInfo) =
             n.isVisibleToUser && n.contentDescription?.toString()?.trim()?.startsWith("Replay", ignoreCase = true) == true
+        val r = Rect()
+        root.getBoundsInScreen(r)
+        val sideways = r.width() > r.height()
+        if (list == null && !sideways) { // no player on this screen
+            ytReplay = null
+            return null
+        }
         val button = byId(root, YT, "player_control_play_pause_replay_button")
         var replay = button?.takeIf { isReplay(it) }
         if (button == null) {
@@ -1966,11 +1991,9 @@ class BlockerService : AccessibilityService() {
         }
         ytReplay = replay
         if (replay == null) return null
-        val r = Rect()
-        root.getBoundsInScreen(r)
         val top = statusBarHeight()
         return when {
-            r.width() > r.height() -> r // full screen, sideways: the player is the screen
+            sideways -> r // full screen, sideways: the player is the screen
             list != null && list.top - top > 100 -> Rect(r.left, top, r.right, list.top)
             else -> null
         }
@@ -2160,6 +2183,8 @@ class BlockerService : AccessibilityService() {
         private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
         private const val OPEN_GRACE_MS = 1_200L
         private const val SMALL_WINDOW_MS = 900L
+        private const val SLOW_DELAY_MS = 500L
+        private const val SYSTEM_UI = "com.android.systemui"
         private const val FLOAT_MS = 1_200L
         private const val FLOAT_SCAN_MS = 600L
         private const val PRE_OPEN_MS = 2_500L

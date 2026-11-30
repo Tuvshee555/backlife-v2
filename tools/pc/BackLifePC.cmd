@@ -4,6 +4,7 @@ setlocal
 title BackLife PC lock
 set "BL_SELF=%~f0"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression ([IO.File]::ReadAllText($env:BL_SELF))"
+if errorlevel 1 pause
 exit /b
 #>
 
@@ -43,6 +44,8 @@ $Flag  = Join-Path $Dir 'on.flag'
 $Req   = Join-Path $Dir 'request.txt'
 $Log   = Join-Path $Dir 'guard.log'
 $Mode  = Join-Path $Dir 'dns-mode.txt'
+$Orig  = Join-Path $Dir 'dns-before.txt'
+$HostsFail = Join-Path $Dir 'hosts-failed.txt'
 $Task  = 'BackLife Guard'
 $WaitDays = 7
 
@@ -116,12 +119,50 @@ function Get-Adapters {
     return @($list | Where-Object { $_ -and $_.ifIndex -and ($_.Status -ne 'Disabled') -and ($_.Status -ne 'Not Present') } | Sort-Object -Property ifIndex -Unique)
 }
 
+# DNS servers typed in by hand on an adapter (not the ones the network hands out), as
+# Windows stores them. Empty for the usual "automatic" setting.
+function Get-StaticDns($a) {
+    try {
+        $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $a.InterfaceGuid
+        $v = "$((Get-ItemProperty -Path $key -Name NameServer -ErrorAction Stop).NameServer)"
+        return @($v -split '[,\s]+' | Where-Object { $_ })
+    } catch { return @() }
+}
+
+function Is-Ours($list) {
+    foreach ($p in $Providers) { if (Same $list $p.V4) { return $true } }
+    return $false
+}
+
+# Before an adapter is changed for the first time: note what was typed in by hand, so it
+# can be given back. An adapter with a fixed address has no "automatic" DNS to fall back to.
+function Save-Before($a) {
+    try {
+        $id = "$($a.InterfaceGuid)"
+        if (-not $id) { return }
+        if ((Test-Path $Orig) -and (@(Get-Content -Path $Orig | Where-Object { $_ -like ($id + '=*') }).Count -gt 0)) { return }
+        $static = @(Get-StaticDns $a)
+        if (Is-Ours $static) { $static = @() }
+        Add-Content -Path $Orig -Value ($id + '=' + ($static -join ',')) -Encoding ASCII
+    } catch { }
+}
+
+function Get-Before($a) {
+    try {
+        $id = "$($a.InterfaceGuid)"
+        $line = @(Get-Content -Path $Orig -ErrorAction Stop | Where-Object { $_ -like ($id + '=*') }) | Select-Object -First 1
+        if ($line) { return @(("$line".Substring($id.Length + 1)) -split ',' | Where-Object { $_ }) }
+    } catch { }
+    return @()
+}
+
 function Set-Dns($p) {
     $changed = $false
     foreach ($a in Get-Adapters) {
         $i = $a.ifIndex
         $v4 = @((Get-DnsClientServerAddress -InterfaceIndex $i -AddressFamily IPv4).ServerAddresses)
         if (-not (Same $v4 $p.V4)) {
+            Save-Before $a
             Set-DnsClientServerAddress -InterfaceIndex $i -ServerAddresses $p.V4
             $after = @((Get-DnsClientServerAddress -InterfaceIndex $i -AddressFamily IPv4).ServerAddresses)
             if (Same $after $p.V4) {
@@ -140,8 +181,13 @@ function Set-Dns($p) {
     if ($changed) { Clear-DnsClientCache }
 }
 
+# Hands DNS back: to what was typed in by hand before, else to "automatic".
 function Reset-Dns {
-    foreach ($a in Get-Adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses }
+    foreach ($a in Get-Adapters) {
+        Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses
+        $before = @(Get-Before $a)
+        if ($before.Count -gt 0) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $before }
+    }
     Clear-DnsClientCache
 }
 
@@ -186,7 +232,14 @@ function Set-HostsBlock([bool]$on) {
             [IO.File]::WriteAllLines($file, $rest.ToArray(), $enc)
             Log ('hosts file ' + $(if ($on) { 'block written' } else { 'block removed' }))
         }
-    } catch { Log ('hosts file could not be changed: ' + $_.Exception.Message) }
+        Remove-Item -Path $HostsFail -Force -ErrorAction SilentlyContinue
+    } catch {
+        # Said once, not every two minutes.
+        if (-not (Test-Path $HostsFail)) {
+            Log ('hosts file could not be changed: ' + $_.Exception.Message)
+            Set-Content -Path $HostsFail -Value 'x' -Encoding ASCII
+        }
+    }
 }
 
 # The time according to the internet, so moving the PC clock does not shorten the wait.
@@ -222,7 +275,7 @@ function Remove-Lock {
     Set-HostsBlock $false
     foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Remove-Reg $k $v[0] } }
     foreach ($v in $ExtraValues) { Remove-Reg $v[0] $v[1] }
-    Remove-Item -Path $Flag, $Req, $Mode -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail -Force -ErrorAction SilentlyContinue
     try { Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $Task /F | Out-Null }
     Log 'unlock: done'
 }
@@ -244,6 +297,7 @@ if (Test-Path $Req) {
 # works, and try again next time. Not connected at all: leave the filter in place.
 $online = $false
 try { $online = [bool](@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop).Count -gt 0) } catch { }
+if (-not $online) { try { $online = [bool](@(Get-NetRoute -DestinationPrefix '::/0' -ErrorAction Stop).Count -gt 0) } catch { } }
 $pick = $null
 if ($online) {
     foreach ($p in $Providers) {
@@ -307,7 +361,8 @@ function Read-StampHere {
 # Is an adult site answered by the filter instead of its real address?
 function Test-Filter {
     try {
-        $r = Resolve-DnsName -Name 'pornhub.com' -Type A -DnsOnly -ErrorAction Stop
+        # -NoHostsFile: ask the DNS filter itself, not the hosts-file block.
+        $r = Resolve-DnsName -Name 'pornhub.com' -Type A -DnsOnly -NoHostsFile -ErrorAction Stop
         $ips = @($r | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
         if ($ips.Count -eq 0) { return $true }
         foreach ($ip in $ips) {
@@ -338,7 +393,23 @@ function Register-Guard {
             $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 9000)
         }
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-        $who = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        # S-1-5-18 is SYSTEM under any Windows language.
+        $who = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+        # Also run the moment the computer joins a network, so a new Wi-Fi is not left
+        # waiting for the next two-minute turn. If Windows will not take this trigger, do without.
+        $joined = $null
+        try {
+            $class = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ErrorAction Stop
+            $joined = New-CimInstance -CimClass $class -ClientOnly
+            $joined.Enabled = $true
+            $joined.Subscription = '<QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"><Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[(EventID=10000)]]</Select></Query></QueryList>'
+        } catch { $joined = $null }
+        if ($joined) {
+            try {
+                Register-ScheduledTask -TaskName $Task -Action $action -Trigger @($boot, $every, $joined) -Settings $settings -Principal $who -Force -ErrorAction Stop | Out-Null
+                return $true
+            } catch { }
+        }
         Register-ScheduledTask -TaskName $Task -Action $action -Trigger @($boot, $every) -Settings $settings -Principal $who -Force -ErrorAction Stop | Out-Null
         return $true
     } catch {
@@ -453,9 +524,10 @@ if (-not (Test-Admin)) {
     Write-Host '  Asking Windows for administrator rights. Click Yes in the box that appears;'
     Write-Host '  the menu then opens in a new window.'
     try {
-        Start-Process -FilePath $env:ComSpec -ArgumentList @('/k', ('""' + $env:BL_SELF + '""')) -Verb RunAs
+        Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('""' + $env:BL_SELF + '""')) -Verb RunAs
     } catch {
         Write-Host '  That was refused, so nothing was changed.'
+        [void](Read-Host '  Press Enter to close')
     }
     return
 }

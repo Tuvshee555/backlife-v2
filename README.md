@@ -132,8 +132,15 @@ over adb from a computer. Screen detection goes by English wording.
   all of it back. Its log is `C:\ProgramData\BackLife\guard.log`.
 - To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
 
+- DNS typed in by hand on an adapter is noted before the first change and given back on
+  unlock. A VPN adapter gets the filter too, so names that only exist inside a work VPN
+  stop resolving while the lock is on.
+
 This version leaves the Windows account an administrator, so it stops the easy ways, not
 someone who knows Windows well. Opera's built-in VPN and Tor go around it.
+
+The guard's logic is dry-run with stand-ins for the Windows commands
+(PowerShell on Linux); `app/src/test` has unit tests for the website matcher and night hours.
 
 ## Known limits
 
