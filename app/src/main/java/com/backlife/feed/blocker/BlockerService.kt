@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
@@ -19,11 +20,14 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
+import android.media.AudioManager
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -92,6 +96,7 @@ class BlockerService : AccessibilityService() {
         if (instance === this) instance = null
         clearCovers()
         Diag.log("service unbound")
+        dropFloat()
         return super.onUnbind(intent)
     }
 
@@ -99,12 +104,14 @@ class BlockerService : AccessibilityService() {
         if (instance === this) instance = null
         try { contentResolver.unregisterContentObserver(dnsObserver) } catch (_: Exception) {}
         clearCovers()
+        dropFloat()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     override fun onInterrupt() {
         clearCovers()
+        dropFloat()
     }
 
     // ---- timing: react to the moment an app is opened or left, not to the next poll
@@ -223,10 +230,14 @@ class BlockerService : AccessibilityService() {
             return
         }
 
-        // The adult lock watches browsers and the settings that could remove it.
-        if (pkg != null && AdultLock.isOn()) {
+        // Browsers are always watched (the apps' websites are closed in them); the adult lock
+        // adds the apps that go around it and the settings that could remove it.
+        if (pkg != null) {
+            val lock = AdultLock.isOn()
             val watch = when {
-                pkg in AdultLock.BROWSERS || pkg in AdultLock.BYPASS_APPS -> true
+                pkg in AdultLock.BROWSERS -> true
+                !lock -> false
+                pkg in bypassApps -> true
                 pkg in homePkgs -> stateChange // only when a dialog opens, not on every swipe
                 pkg in AdultLock.SETTINGS_APPS -> true
                 else -> false
@@ -251,17 +262,40 @@ class BlockerService : AccessibilityService() {
             val set = LinkedHashSet<String>()
             set += listOf(IG, YT, FB, "com.android.systemui")
             set += homePkgs
+            set += AdultLock.BROWSERS
             if (AdultLock.isOn()) {
-                set += AdultLock.BROWSERS
+                bypassApps = AdultLock.BYPASS_APPS + vpnApps()
                 set += AdultLock.SETTINGS_APPS
-                set += AdultLock.BYPASS_APPS
+                set += bypassApps
             }
             info.packageNames = set.toTypedArray()
             serviceInfo = info
-            Diag.log("watching ${set.size} apps")
+            Diag.log("watching ${set.size} apps" + (bypassApps - AdultLock.BYPASS_APPS).let { if (it.isEmpty()) "" else ", VPN apps closed: ${it.joinToString(",")}" })
         } catch (e: Throwable) {
             Diag.log("could not narrow watched apps: $e")
         }
+    }
+
+    /** Apps closed outright while the adult lock is on: the fixed list plus installed VPN apps. */
+    private var bypassApps: Set<String> = AdultLock.BYPASS_APPS
+
+    /**
+     * Installed apps that are VPNs (they declare a VPN service). Apps that came with the
+     * phone are left alone, and so are ordinary browsers, which are handled on their own.
+     */
+    private fun vpnApps(): Set<String> = try {
+        packageManager.queryIntentServices(Intent("android.net.VpnService"), 0)
+            .mapNotNull { it.serviceInfo }
+            .filter { (it.applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
+            .map { it.packageName }
+            .filter {
+                it != packageName && it != IG && it != YT && it != FB && it !in AdultLock.BROWSERS &&
+                    it !in AdultLock.SETTINGS_APPS && it !in homePkgs
+            }
+            .toSet()
+    } catch (e: Throwable) {
+        Diag.log("could not list VPN apps: $e")
+        emptySet()
     }
 
     /**
@@ -311,6 +345,7 @@ class BlockerService : AccessibilityService() {
         val pkg = root?.packageName?.toString()
         if (pkg == IG || pkg == YT || pkg == FB) {
             if (now < holdOffUntil) return // still animating away
+            dropFloat() // it is in front now; the small-window rule below deals with it
 
             // A watched app shrunk into a floating window or a split screen. The phone then
             // reports its contents at full size and merely shifted, so covers land in the
@@ -389,8 +424,9 @@ class BlockerService : AccessibilityService() {
             smallMode = false
             smallSince = 0L
             if (!holdingOptimistic()) leave()
-            if (root != null && pkg != null && AdultLock.isOn()) {
+            if (root != null && pkg != null) {
                 try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
+                if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat()
             }
         }
     }
@@ -409,6 +445,14 @@ class BlockerService : AccessibilityService() {
             try {
                 AdultLock.apply(this@BlockerService)
                 AdultLock.healthCheck(this@BlockerService)
+                // A VPN app installed since the last look joins the closed apps.
+                if (AdultLock.isOn()) {
+                    val now = AdultLock.BYPASS_APPS + vpnApps()
+                    if (now != bypassApps) {
+                        Diag.log("VPN apps now: ${(now - AdultLock.BYPASS_APPS).joinToString(",").ifEmpty { "none" }}")
+                        refreshWatched()
+                    }
+                }
             } catch (e: Throwable) {
                 Diag.log("health tick failed: $e")
             }
@@ -417,32 +461,32 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun guard(root: AccessibilityNodeInfo, pkg: String) {
+        val lock = AdultLock.isOn()
         when {
-            pkg in AdultLock.BYPASS_APPS -> act(pkg, "adult:bypass-app") {
+            lock && pkg in bypassApps -> act(pkg, "adult:bypass-app") {
                 performGlobalAction(GLOBAL_ACTION_HOME)
+                toastOnce("Blocked while the adult lock is on")
                 "closed $pkg"
             }
             pkg in AdultLock.BROWSERS -> {
                 val shown = browserAddress(root, pkg) ?: return
-                if (NightBlock.isNight() && NightBlock.isWatchedSite(shown)) {
-                    act(pkg, "night:browser") {
+                val site = Sites.blocked(shown)
+                if (site || lock && AdultLock.isExplicit(shown)) {
+                    act(pkg, if (site) "site:browser" else "adult:browser") {
                         performGlobalAction(GLOBAL_ACTION_BACK)
                         handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
-                        Toast.makeText(this, "Closed until ${NightBlock.ENDS}", Toast.LENGTH_SHORT).show()
-                        "left page"
-                    }
-                    return
-                }
-                if (AdultLock.isExplicit(shown)) {
-                    act(pkg, "adult:browser") {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
-                        Toast.makeText(this, "Blocked", Toast.LENGTH_SHORT).show()
+                        toastOnce(
+                            when {
+                                !site -> "Blocked"
+                                NightBlock.isNight() -> "Closed until ${NightBlock.ENDS}"
+                                else -> "BackLife: not in a browser. Use the app."
+                            },
+                        )
                         "left page"
                     }
                 }
             }
-            pkg in AdultLock.SETTINGS_APPS -> {
+            lock && pkg in AdultLock.SETTINGS_APPS -> {
                 val why = removalScreen(root, pkg) ?: return
                 act(pkg, "adult:settings($why)") {
                     Toast.makeText(this, "Locked. Ask to unlock in BackLife Feed and wait.", Toast.LENGTH_LONG).show()
@@ -453,9 +497,8 @@ class BlockerService : AccessibilityService() {
     }
 
     /**
-     * What the browser's address bar shows once an address or search has been entered.
-     * Returns null while the bar is being typed in: half-typed words ("anal" on the way to
-     * "analysis") must not count. Page text is never read, only the address bar.
+     * The address a browser is showing. Only a committed address counts: while the bar is
+     * being typed in it holds half-written words.
      */
     private fun browserAddress(root: AccessibilityNodeInfo, pkg: String): String? {
         for (id in URL_BAR_IDS) {
@@ -865,9 +908,9 @@ class BlockerService : AccessibilityService() {
      * only a few per app per run. Reading the log after reproducing a problem then shows what
      * that screen looks like from here, which is what a new rule is written from.
      */
-    private fun dumpOnce(pkg: String, read: ScreenRead) {
+    private fun dumpOnce(pkg: String, read: ScreenRead, limit: Int = 5) {
         val n = dumpCount[pkg] ?: 0
-        if (n >= 5 || read.lines.isEmpty()) return
+        if (n >= limit || read.lines.isEmpty()) return
         // The same screen with different text on it is still the same screen.
         val shape = (pkg + read.lines.joinToString("|") { it.substringBefore(" [").replace(Regex("<\\d+>"), "<n>") }).hashCode()
         if (!dumped.add(shape)) return
@@ -1165,14 +1208,16 @@ class BlockerService : AccessibilityService() {
             gravity = Gravity.CENTER
             setPadding(dp(32), 0, dp(32), dp(24))
         }
-        box.addView(
-            ImageView(this).apply {
-                tag = "icon"
-                setImageDrawable(ContextCompat.getDrawable(this@BlockerService, spec.icon)?.mutate())
-                setPadding(dp(22), dp(22), dp(22), dp(22))
-            },
-            LinearLayout.LayoutParams(dp(80), dp(80)),
-        )
+        if (spec.icon != 0) {
+            box.addView(
+                ImageView(this).apply {
+                    tag = "icon"
+                    setImageDrawable(ContextCompat.getDrawable(this@BlockerService, spec.icon)?.mutate())
+                    setPadding(dp(22), dp(22), dp(22), dp(22))
+                },
+                LinearLayout.LayoutParams(dp(80), dp(80)),
+            )
+        }
         box.addView(
             TextView(this).apply {
                 tag = "title"
@@ -1181,18 +1226,20 @@ class BlockerService : AccessibilityService() {
                 textSize = 19f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             },
-            LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(20) },
+            LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = if (spec.icon != 0) dp(20) else 0 },
         )
-        box.addView(
-            TextView(this).apply {
-                tag = "label"
-                text = spec.subtitle
-                gravity = Gravity.CENTER
-                textSize = 14f
-                setLineSpacing(0f, 1.25f)
-            },
-            LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(6) },
-        )
+        if (spec.subtitle.isNotEmpty()) {
+            box.addView(
+                TextView(this).apply {
+                    tag = "label"
+                    text = spec.subtitle
+                    gravity = Gravity.CENTER
+                    textSize = 14f
+                    setLineSpacing(0f, 1.25f)
+                },
+                LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(6) },
+            )
+        }
         if (spec.button != null) {
             val button = TextView(this).apply {
                 tag = "button"
@@ -1202,17 +1249,27 @@ class BlockerService : AccessibilityService() {
                 gravity = Gravity.CENTER_VERTICAL
                 setTextColor(0xFFFFFFFF.toInt())
                 setPadding(dp(18), dp(11), dp(22), dp(11))
-                compoundDrawablePadding = dp(8)
-                val heart = ContextCompat.getDrawable(this@BlockerService, R.drawable.ic_cover_heart)?.mutate()
-                heart?.setTint(0xFFFFFFFF.toInt())
-                heart?.setBounds(0, 0, dp(20), dp(20))
-                setCompoundDrawablesRelative(heart, null, null, null)
+                val forYouTube = key.startsWith("yt:")
+                if (forYouTube) {
+                    setPadding(dp(22), dp(11), dp(22), dp(11))
+                } else {
+                    compoundDrawablePadding = dp(8)
+                    val heart = ContextCompat.getDrawable(this@BlockerService, R.drawable.ic_cover_heart)?.mutate()
+                    heart?.setTint(0xFFFFFFFF.toInt())
+                    heart?.setBounds(0, 0, dp(20), dp(20))
+                    setCompoundDrawablesRelative(heart, null, null, null)
+                }
                 background = GradientDrawable().apply {
-                    cornerRadius = 10 * d
-                    setColor(0xFF0095F6.toInt()) // Instagram's own button blue
+                    cornerRadius = (if (forYouTube) 18 else 10) * d
+                    // Instagram's own button blue; a quiet grey on YouTube.
+                    setColor(if (forYouTube) 0xFF3F3F3F.toInt() else 0xFF0095F6.toInt())
                 }
                 setOnClickListener {
-                    try { openInstagramNotifications(true) } catch (e: Throwable) { Diag.log("notifications failed: $e") }
+                    try {
+                        if (forYouTube) youtubeReplay() else openInstagramNotifications(true)
+                    } catch (e: Throwable) {
+                        Diag.log("cover button failed: $e")
+                    }
                 }
             }
             box.addView(button, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(24) })
@@ -1324,6 +1381,10 @@ class BlockerService : AccessibilityService() {
     private fun smallWindow(root: AccessibilityNodeInfo): Boolean {
         val r = Rect()
         root.getBoundsInScreen(r)
+        return isSmallRect(r)
+    }
+
+    private fun isSmallRect(r: Rect): Boolean {
         if (r.width() <= 0 || r.height() <= 0) return false
         val a: Int
         val b: Int
@@ -1343,6 +1404,136 @@ class BlockerService : AccessibilityService() {
         val slack = (12 * resources.displayMetrics.density).toInt()
         return r.width().toLong() * r.height() * 100 < fullW.toLong() * fullH * 80 ||
             r.left < -slack || r.top < -slack || r.right > fullW + slack || r.bottom > fullH + slack
+    }
+
+    // ---- a watched app floating while something else is in front
+    //
+    // The service reads only the window in use, so a floating YouTube that is not being
+    // touched went unseen and kept playing with its suggestions showing. The list of windows
+    // on screen does include it. It cannot be closed from here (Back goes to the window in
+    // use), so it is covered and its sound paused. The cover lets touches through: touching
+    // the window puts it in use, and the small-window rule then closes it.
+
+    private var floatView: TextView? = null
+    private val floatRect = Rect()
+    private var floatPkg: String? = null
+    private var floatSince = 0L
+    private var floatSeenAt = 0L
+    private var floatScanAt = 0L
+    private var floatTicking = false
+    private var lastPauseAt = 0L
+
+    private val floatTick = object : Runnable {
+        override fun run() {
+            floatTicking = false
+            try {
+                val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
+                if (front == IG || front == YT || front == FB) dropFloat() else scanFloat()
+            } catch (e: Throwable) {
+                Diag.log("float tick failed: $e")
+                dropFloat()
+            }
+        }
+    }
+
+    private fun findFloat(): Pair<String, Rect>? {
+        val list = try { windows } catch (_: Throwable) { null } ?: return null
+        val night = NightBlock.isNight()
+        for (w in list) {
+            try {
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION || w.isActive) continue
+                // Picture-in-picture shows one video and nothing to pick from: fine by day.
+                if (w.isInPictureInPictureMode && !night) continue
+                val r = Rect()
+                w.getBoundsInScreen(r)
+                if (!isSmallRect(r)) continue
+                val p = w.root?.packageName?.toString() ?: continue
+                if (p == IG || p == YT || p == FB) return p to r
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    private fun scanFloat() {
+        val now = SystemClock.uptimeMillis()
+        floatScanAt = now
+        val found = if (now < holdOffUntil || now < graceUntil) null else findFloat()
+        if (found == null) {
+            if (floatView != null || floatSince != 0L) dropFloat()
+            return
+        }
+        // An app on its way out is a small window for a moment too. Only one that stays counts.
+        if (floatSince == 0L || found.first != floatPkg || now - floatSeenAt > 2_000) {
+            floatSince = now
+            floatPkg = found.first
+        }
+        floatSeenAt = now
+        if (now - floatSince >= FLOAT_MS) {
+            showFloat(found.first, found.second)
+            pauseMedia()
+        }
+        if (!floatTicking) {
+            floatTicking = true
+            handler.postDelayed(floatTick, FLOAT_SCAN_MS)
+        }
+    }
+
+    private fun showFloat(pkg: String, r: Rect) {
+        val dm = resources.displayMetrics
+        // Reported at full size and only shifted (see smallWindow): keep to what is on screen.
+        val big = maxOf(dm.widthPixels, dm.heightPixels) * 2
+        val box = Rect(r.left.coerceIn(0, big), r.top.coerceIn(0, big), r.right.coerceIn(0, big), r.bottom.coerceIn(0, big))
+        if (box.width() < 50 || box.height() < 50) return
+        val params = coverParams(box).apply { flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE }
+        try {
+            val v = floatView
+            if (v == null) {
+                val made = TextView(this).apply {
+                    text = "Not available in a small window.\nTouch it to close."
+                    gravity = Gravity.CENTER
+                    textSize = 14f
+                    setTextColor(0xFFB0B3B8.toInt())
+                    setBackgroundColor(0xFF0F0F0F.toInt())
+                    val pad = (16 * dm.density).toInt()
+                    setPadding(pad, pad, pad, pad)
+                }
+                wm.addView(made, params)
+                floatView = made
+                floatRect.set(box)
+                Diag.log("float: $pkg window [${r.left},${r.top} ${r.right},${r.bottom}] covered")
+            } else if (floatRect != box) {
+                wm.updateViewLayout(v, params)
+                floatRect.set(box)
+            }
+        } catch (e: Throwable) {
+            Diag.log("float cover failed: $e")
+        }
+    }
+
+    private fun dropFloat() {
+        floatSince = 0L
+        floatPkg = null
+        val v = floatView ?: return
+        floatView = null
+        try { wm.removeViewImmediate(v) } catch (_: Throwable) {}
+        Diag.log("float: cover removed")
+    }
+
+    /** Asks whatever is playing to pause, the way a headset button would. */
+    private fun pauseMedia() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPauseAt < 5_000) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (!am.isMusicActive) return
+            lastPauseAt = now
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            Diag.log("float: asked the player to pause")
+        } catch (e: Throwable) {
+            Diag.log("pause failed: $e")
+        }
     }
 
     /**
@@ -1689,7 +1880,22 @@ class BlockerService : AccessibilityService() {
         }
         // Under a playing video: everything below the player is covered, so the suggested
         // videos can neither be seen nor scrolled into view.
-        val onWatchPage = youtubeSuggestions(root)?.let { wanted["yt:below_player"] = it; true } ?: (ytWatchList != null)
+        val listRect = youtubeSuggestions(root)
+        val onWatchPage = listRect?.let { wanted["yt:below_player"] = it; true } ?: (ytWatchList != null)
+        // A finished video fills the player with more videos to tap. Cover the player; the
+        // cover has its own Replay button.
+        youtubeEnded(root, listRect)?.let { wanted["yt:ended"] = it }
+        // Sideways full screen has screens this service has not seen yet (the row of videos
+        // that swiping up brings in). Write a few of them to the log so rules can be made.
+        val rootRect = Rect()
+        root.getBoundsInScreen(rootRect)
+        if (rootRect.width() > rootRect.height() && (dumpCount[YT] ?: 0) < 8) {
+            val t = SystemClock.uptimeMillis()
+            if (t - ytDumpAt > 2_500) {
+                ytDumpAt = t
+                dumpOnce(YT, readScreen(root, 220), 8)
+            }
+        }
         setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
         if (onWatchPage) youtubeAutoplayOff(root)
 
@@ -1730,6 +1936,51 @@ class BlockerService : AccessibilityService() {
 
     private var ytAutoplayAt = 0L
     private var ytAutoplayTries = 0
+    private var ytDumpAt = 0L
+    private var ytReplay: AccessibilityNodeInfo? = null
+    private var ytReplayScanAt = 0L
+
+    /**
+     * When the video is over, the middle button of the player turns into "Replay video" and
+     * the player fills with suggestions. Returns the player's area to cover then, else null.
+     */
+    private fun youtubeEnded(root: AccessibilityNodeInfo, list: Rect?): Rect? {
+        fun isReplay(n: AccessibilityNodeInfo) =
+            n.isVisibleToUser && n.contentDescription?.toString()?.trim()?.startsWith("Replay", ignoreCase = true) == true
+        val button = byId(root, YT, "player_control_play_pause_replay_button")
+        var replay = button?.takeIf { isReplay(it) }
+        if (button == null) {
+            // The id may differ between versions: look for the label itself, but not often.
+            val now = SystemClock.uptimeMillis()
+            if (now - ytReplayScanAt > 1_200) {
+                ytReplayScanAt = now
+                replay = try {
+                    root.findAccessibilityNodeInfosByText("Replay video")
+                        ?.firstOrNull { isReplay(it) && it.isClickable && it.text.isNullOrEmpty() }
+                } catch (_: Exception) {
+                    null
+                }
+            } else if (ytReplay != null) {
+                replay = ytReplay?.takeIf { try { it.refresh() && isReplay(it) } catch (_: Exception) { false } }
+            }
+        }
+        ytReplay = replay
+        if (replay == null) return null
+        val r = Rect()
+        root.getBoundsInScreen(r)
+        val top = statusBarHeight()
+        return when {
+            r.width() > r.height() -> r // full screen, sideways: the player is the screen
+            list != null && list.top - top > 100 -> Rect(r.left, top, r.right, list.top)
+            else -> null
+        }
+    }
+
+    private fun youtubeReplay() {
+        val n = ytReplay
+        Diag.log("yt: replay pressed -> " + (if (n != null && click(n)) "ok" else "button not found"))
+        handler.postDelayed({ scheduleCheck(urgent = true) }, 200)
+    }
 
     /** Keeps "autoplay next video" off: when the player shows its switch as on, press it. */
     private fun youtubeAutoplayOff(root: AccessibilityNodeInfo) {
@@ -1909,6 +2160,8 @@ class BlockerService : AccessibilityService() {
         private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
         private const val OPEN_GRACE_MS = 1_200L
         private const val SMALL_WINDOW_MS = 900L
+        private const val FLOAT_MS = 1_200L
+        private const val FLOAT_SCAN_MS = 600L
         private const val PRE_OPEN_MS = 2_500L
         /** What the home screen calls each watched app's icon. */
         private val HOME_LABELS = mapOf("facebook" to FB, "instagram" to IG, "youtube" to YT)
@@ -1927,6 +2180,7 @@ class BlockerService : AccessibilityService() {
             "fb:feed_content" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Search is at the top."),
             "yt:below_player" to CoverSpec(R.drawable.ic_cover_search, "Just this video", "Suggested videos are off. Search for the next one."),
             "fb:feed_full" to CoverSpec(R.drawable.ic_cover_search, "Feed is off", "Taking you back to the top."),
+            "yt:ended" to CoverSpec(0, "Video finished", "", "Replay"),
         )
 
         private val SHORTS_IDS = listOf("reel_recycler", "reel_player_page_container", "reel_watch_fragment_root")

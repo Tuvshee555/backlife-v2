@@ -238,7 +238,16 @@ object AdultLock {
     )
 
     /** Apps that exist to get around filters; closed outright while the lock is on. */
-    val BYPASS_APPS = setOf("org.torproject.torbrowser", "org.torproject.android", "com.opera.browser.vpn")
+    val BYPASS_APPS = setOf(
+        // Tor.
+        "org.torproject.torbrowser", "org.torproject.android",
+        // Browsers that fetch pages through their own servers or a built-in VPN, which goes
+        // around the DNS filter no matter what the phone is set to.
+        "com.opera.browser", "com.opera.browser.beta", "com.opera.gx", "com.opera.mini.native",
+        "com.opera.mini.native.beta", "com.opera.browser.vpn", "com.UCMobile.intl", "com.uc.browser.en",
+        "com.cloudmosa.puffinFree", "com.cloudmosa.puffin", "com.aloha.browser", "com.alohamobile.browser",
+        "com.psiphon3", "com.psiphon3.subscription", "org.getlantern.lantern", "com.epicbrowser.epic",
+    )
 
     /** Where the settings that could remove the lock live. */
     val SETTINGS_APPS = setOf(

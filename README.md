@@ -69,15 +69,32 @@ report (layout and decisions, on-screen text masked) for fixing them.
 ## Night block and small windows
 
 - **22:00 to 06:00** (fixed in `blocker/NightBlock.kt`): Instagram, YouTube and Facebook are
-  sent to the home screen when opened, this app's own tabs show "Closed for the night", and
-  while the adult lock is on their websites are closed in browsers and the date/time settings
-  screen is guarded, since the hours go by the phone's clock.
+  sent to the home screen when opened and this app's own tabs show "Closed for the night".
+  While the adult lock is on, the date/time settings screen is guarded, since the hours go by
+  the phone's clock.
 - **Small windows:** a watched app in a floating window or split screen reports its contents
   at full size and merely shifted, so covers land in the wrong place. No covers are drawn
   there; any screen that would need one (a tab bar, a video page) is sent Back until the app
-  closes. A floating window that is never touched is not seen: the service only reads the
-  window in use. At night a floating window gets Back rather than Home, which would leave it
-  playing.
+  closes. At night a floating window gets Back rather than Home, which would leave it playing.
+- **A floating window that is not being touched** is not the window in use, so it cannot be
+  read or closed. It is found in the list of windows on screen, covered, and whatever is
+  playing is asked to pause. The cover lets touches through; touching the window puts it in
+  use and the rule above closes it.
+
+## Websites in browsers
+
+`blocker/Sites.kt`: youtube.com, instagram.com and facebook.com are closed in browsers at any
+hour (Back, then Home), since there they are the whole feed with nothing covering it. Sign-in
+pages and the link forwarders (`l.facebook.com`, `accounts.youtube.com`...) are let through.
+A sign-in window that shows only the bare host ("Continue with Facebook" on another site) is
+closed too; use another way to sign in there.
+
+## YouTube extras
+
+- A finished video fills the player with more videos. When the player's middle button reads
+  "Replay", the player is covered; the cover has its own Replay button.
+- Sideways full screen has screens that have not been seen on a device yet (the row that
+  swiping up brings in). A few of them are written to the log so rules can be made.
 
 ## Adult content lock
 
@@ -92,8 +109,31 @@ Turned on from the Blocker tab (needs the same `WRITE_SECURE_SETTINGS` grant as 
   dialog, the Private DNS setting, its accessibility switch) are closed when opened. It comes
   off only after asking in the Blocker tab and waiting 7 days, checked against internet time.
 
+- **Ways around:** Tor, browsers that fetch pages through their own servers or a built-in
+  VPN (Opera, Opera Mini, UC, Puffin...) and any installed app that is a VPN are sent to the
+  home screen when opened. Android keeps Private DNS in force over an ordinary VPN, so this
+  is a second line, not the only one.
+
 Not covered: adult content inside apps on ordinary domains (X, Reddit, Telegram), and removal
 over adb from a computer. Screen detection goes by English wording.
+
+## Windows computer
+
+`tools/pc/BackLifePC.cmd` (also published with each release) is the same idea for a Windows
+10/11 PC: run it, allow administrator rights, choose 1.
+
+- DNS on every network adapter is set to a family filter (AdGuard Family, then Cloudflare
+  Family, then CleanBrowsing Family). If none answers on a network, DNS is handed back to
+  that network so the internet keeps working, and the filter is tried again every 2 minutes.
+- Chrome, Edge, Brave, Vivaldi and Firefox are told by policy not to use their own private
+  DNS or an extension's proxy. They then say "managed by your organization".
+- The best-known sites are also blocked in the hosts file.
+- A scheduled task, "BackLife Guard", runs as SYSTEM every 2 minutes and at startup and puts
+  all of it back. Its log is `C:\ProgramData\BackLife\guard.log`.
+- To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
+
+This version leaves the Windows account an administrator, so it stops the easy ways, not
+someone who knows Windows well. Opera's built-in VPN and Tor go around it.
 
 ## Known limits
 

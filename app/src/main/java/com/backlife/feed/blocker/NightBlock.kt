@@ -4,7 +4,7 @@ import java.time.LocalTime
 
 /**
  * At night the watched apps are closed altogether: Instagram, YouTube and Facebook, in their
- * own apps, in this app's tabs, and (while the adult lock is on) on their websites.
+ * own apps and in this app's tabs. (Their websites are closed in browsers at any hour.)
  *
  * The hours are fixed here on purpose. There is no switch for them on the phone.
  */
@@ -16,13 +16,5 @@ object NightBlock {
     fun isNight(now: LocalTime = LocalTime.now()): Boolean {
         val m = now.hour * 60 + now.minute
         return m >= START_MIN || m < END_MIN
-    }
-
-    /** The websites of the watched apps, for the browser guard. */
-    private val SITES = listOf("youtube.com", "youtu.be", "instagram.com", "facebook.com", "fb.com", "fb.watch")
-
-    fun isWatchedSite(address: String): Boolean {
-        val a = address.lowercase()
-        return SITES.any { it in a }
     }
 }
