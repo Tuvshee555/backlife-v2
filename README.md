@@ -39,13 +39,16 @@ turning it off takes 24 h), usage stats and a streak, dark mode.
 The Blocker tab turns on an accessibility service that works inside the real Instagram and
 YouTube apps, so you keep notifications and the full apps:
 
-- **Instagram:** the Reels button is covered. Home is covered completely and the cover has
-  its own Notifications button; Search keeps the search bar but the Explore grid is covered.
-  Search results, profiles, follow and messages work. The reel player closes itself wherever
-  it opens, including reels sent in a chat.
-- **YouTube:** Home, Shorts and Subscriptions jump to You. The Shorts player closes.
-- **Facebook:** Reels, Video and Marketplace tabs are covered; on Home the feed is covered.
-  Search, friends, notifications and profiles work. Detection goes by the tab labels
+- **Instagram:** no Home page and no Reels: both buttons are covered. The app opens on Home,
+  which stays covered and is left at once for Messages; reaching it by Back from another tab
+  presses Back once more, which leaves the app. A heart where the Home button was goes
+  through Home to notifications. Search keeps the search bar but the Explore grid is
+  covered. The Saved page is closed. Search results, profiles, follow and messages work. The
+  reel player and stories close wherever they open, including reels sent in a chat.
+- **YouTube:** Home, Shorts and Subscriptions jump to You. The Shorts player closes. The
+  Liked videos list, and a video playing from it, are closed.
+- **Facebook:** no Home page, handled as on Instagram: it is left for Notifications. Reels,
+  Video, Marketplace and Home tabs are covered. Friends, notifications and profiles work. Detection goes by the tab labels
   ("Home, tab 1 of 6"), so it needs Facebook in English.
 
 **Auto-repair.** Phones (Xiaomi especially) kill background services. A check runs every 15

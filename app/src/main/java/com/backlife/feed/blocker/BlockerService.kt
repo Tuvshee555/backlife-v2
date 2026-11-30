@@ -599,6 +599,9 @@ class BlockerService : AccessibilityService() {
         currentPkg = null
         smallMode = false
         smallSince = 0L
+        // A new visit starts clean: Home right after reopening is not "Back from a tab".
+        igOtherTabAt = 0L
+        fbOtherTabAt = 0L
         clearCovers()
     }
 
@@ -671,7 +674,8 @@ class BlockerService : AccessibilityService() {
 
         val wanted = HashMap<String, Rect>()
         for ((name, node) in tabs) {
-            if (name in FB_HIDDEN_TABS) coverRect(node)?.let { wanted["fb:tab:$name"] = it }
+            // Home is hidden with the rest: there is no Home page any more (see below).
+            if (name in FB_HIDDEN_TABS || name == "home") coverRect(node)?.let { wanted["fb:tab:$name"] = it }
         }
         if (sel == "home") {
             val rects = tabs.values.mapNotNull { coverRect(it) }
@@ -691,13 +695,28 @@ class BlockerService : AccessibilityService() {
                 if (content.height() > 100) wanted["fb:feed_content"] = content
             }
         }
-        val keptTab = tabs.entries.firstOrNull { it.key !in FB_HIDDEN_TABS && it.key != sel }?.value
+        val keptTab = tabs.entries.firstOrNull { it.key !in FB_HIDDEN_TABS && it.key != "home" && it.key != sel }?.value
         setCovers(wanted, colorFor(FB, 0xFFFFFFFF.toInt(), coverRect(keptTab)))
 
         if (sel != null && sel in FB_HIDDEN_TABS) {
             act(FB, "fb:$sel->away") {
                 val target = tabs["notifications"] ?: tabs["friends"] ?: tabs["menu"]
                 if (target != null && click(target)) "tapped another tab" else back()
+            }
+            return
+        }
+
+        // No Home page, as on Instagram: Facebook opens on it and is moved on to
+        // Notifications, with the feed covered meanwhile. Arriving on it by Back from
+        // another tab means leaving, so Back is pressed once more.
+        val nowFb = SystemClock.uptimeMillis()
+        if (sel != null && sel != "home") fbOtherTabAt = nowFb
+        if (sel == "home") {
+            val target = tabs["notifications"] ?: tabs["friends"] ?: tabs["menu"]
+            if (nowFb - fbOtherTabAt < TAB_BACK_MS) {
+                act(FB, "fb:home(back)->leave") { back() }
+            } else if (target != null) {
+                act(FB, "fb:home->notifications") { if (click(target)) "tapped another tab" else "tap failed" }
             }
         }
     }
@@ -706,6 +725,8 @@ class BlockerService : AccessibilityService() {
     private var fbTabsSeen = false
     private var fbSeenThisVisit = false
     private var fbPrevSel: String? = null
+    /** When a tab other than Home was last seen selected. */
+    private var fbOtherTabAt = 0L
     private var fbScrolled = false
     private var fbSuspicious = false
     /** Recovery already ran (or was ruled out) on this visit; don't start it again. */
@@ -1187,6 +1208,16 @@ class BlockerService : AccessibilityService() {
      * an icon in a soft circle, a title, one quiet line, and for Instagram Home a button.
      */
     private fun buildCover(key: String): View {
+        if (key == "ig:feed_tab") {
+            return ImageView(this).apply {
+                setImageDrawable(ContextCompat.getDrawable(this@BlockerService, R.drawable.ic_cover_heart)?.mutate())
+                scaleType = ImageView.ScaleType.CENTER
+                contentDescription = "Notifications"
+                setOnClickListener {
+                    try { instagramHeart() } catch (e: Throwable) { Diag.log("heart failed: $e") }
+                }
+            }
+        }
         val spec = COVER_SPECS[key] ?: return View(this)
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -1287,11 +1318,15 @@ class BlockerService : AccessibilityService() {
         if (v.tag == color) return
         v.tag = color
         v.setBackgroundColor(color)
-        if (v !is LinearLayout) return
         val r = (color shr 16) and 0xFF
         val g = (color shr 8) and 0xFF
         val b = color and 0xFF
         val light = (r * 299 + g * 587 + b * 114) / 1000 > 140
+        if (v is ImageView) { // the heart in the tab bar: drawn like the app's own tab icons
+            v.drawable?.setTint(if (light) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+            return
+        }
+        if (v !is LinearLayout) return
         for (i in 0 until v.childCount) {
             val child = v.getChildAt(i)
             when (child.tag) {
@@ -1533,6 +1568,16 @@ class BlockerService : AccessibilityService() {
         hideFloat()
     }
 
+    private fun pressPause() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        } catch (e: Throwable) {
+            Diag.log("pause failed: $e")
+        }
+    }
+
     /** Asks whatever is playing to pause, the way a headset button would. */
     private fun pauseMedia() {
         // Twice at most for one floating window: the pause goes to whatever is playing, and
@@ -1666,6 +1711,14 @@ class BlockerService : AccessibilityService() {
         ) {
             return // reopening: not drawn yet (an open chat is recognised by its message box)
         }
+        // The Saved page is a wall of saved reels and videos: closed.
+        if (instagramSaved(root)) {
+            act(IG, "ig:saved") {
+                toastOnce("BackLife: Saved is off")
+                back()
+            }
+            return
+        }
         // Any screen with the tab bar has at least the Reels button to hide.
         if (smallMode && viewer == null && listOf(feed, clips, search, direct, profile).any { it != null }) {
             note("ig small window, tab bar showing")
@@ -1676,6 +1729,9 @@ class BlockerService : AccessibilityService() {
         // The Reels button is hidden. Home and Search stay: Home leads to notifications,
         // Search to finding people.
         coverRect(clips)?.let { wanted["ig:clips_tab"] = it }
+        // So is the Home button. In its place sits a heart that opens notifications, which
+        // otherwise live on the Home page.
+        coverRect(feed)?.let { wanted["ig:feed_tab"] = it }
 
         // On Home the whole feed is covered, top bar included (it scrolls away and lets the
         // feed peek through); the cover carries its own Notifications button instead. On Search
@@ -1710,12 +1766,27 @@ class BlockerService : AccessibilityService() {
             "ig tabs=" + listOf("feed" to feed, "clips" to clips, "search" to search, "direct" to direct, "profile" to profile)
                 .joinToString(",") { (n, v) -> if (v == null) "-$n" else n } + " sel=$sel viewer=${viewer != null}$detail",
         )
-        val keptTab = listOf("direct" to direct, "profile" to profile, "search" to search, "feed" to feed)
+        val keptTab = listOf("direct" to direct, "profile" to profile, "search" to search)
             .firstOrNull { (name, node) -> node != null && name != sel }?.second
         setCovers(wanted, colorFor(IG, if (night()) 0xFF0C0F14.toInt() else 0xFFFFFFFF.toInt(), coverRect(keptTab)))
 
         if (sel == "clips") {
             act(IG, "ig:clips->messages") { goToInstagramMessages(root, direct) }
+            return
+        }
+
+        // No Home page. Instagram opens on it, so it is left at once for Messages; the feed
+        // stays covered meanwhile. Its button is hidden, so the only other way onto it is
+        // Back from another tab, and then one more Back is what was meant: leave the app.
+        // Not while the heart is fetching notifications, which are reached through Home.
+        val nowIg = SystemClock.uptimeMillis()
+        if (sel == "search" || sel == "direct" || sel == "profile") igOtherTabAt = nowIg
+        if (sel == "feed" && viewer == null && "ig:feed_content" in wanted && nowIg > igHopUntil) {
+            if (nowIg - igOtherTabAt < TAB_BACK_MS) {
+                act(IG, "ig:home(back)->leave") { back() }
+            } else {
+                act(IG, "ig:home->messages") { goToInstagramMessages(root, direct) }
+            }
             return
         }
 
@@ -1743,6 +1814,52 @@ class BlockerService : AccessibilityService() {
     }
 
     private var igReadAt = 0L
+    /** When a tab other than Home was last seen selected. */
+    private var igOtherTabAt = 0L
+    /** While the heart is fetching notifications, Home may be passed through. */
+    private var igHopUntil = 0L
+    private var igSavedScanAt = 0L
+    private var igSavedSeen = false
+
+    /** Is this the Saved page? Its title bar reads "Saved" and it has a back arrow. */
+    private fun instagramSaved(root: AccessibilityNodeInfo): Boolean {
+        val title = byId(root, IG, "action_bar_title")
+        if (title != null) {
+            val t = (title.text ?: title.contentDescription)?.toString()?.trim()
+            return title.isVisibleToUser && t.equals("Saved", ignoreCase = true)
+        }
+        // No title with that id: look for the word itself, as a heading at the very top.
+        val now = SystemClock.uptimeMillis()
+        if (now - igSavedScanAt < 900) return igSavedSeen
+        igSavedScanAt = now
+        val limit = statusBarHeight() + (56 * resources.displayMetrics.density).toInt()
+        val r = Rect()
+        igSavedSeen = try {
+            root.findAccessibilityNodeInfosByText("Saved")?.any { n ->
+                if (!n.isVisibleToUser || !n.text?.toString()?.trim().equals("Saved", ignoreCase = true)) {
+                    false
+                } else {
+                    n.getBoundsInScreen(r)
+                    r.centerY() < limit
+                }
+            } == true && hasBack(root)
+        } catch (_: Exception) {
+            false
+        }
+        return igSavedSeen
+    }
+
+    /** The heart that stands where the Home button was: through Home to notifications. */
+    private fun instagramHeart() {
+        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        if (root?.packageName?.toString() != IG) return
+        igHopUntil = SystemClock.uptimeMillis() + 5_000
+        val home = byId(root, IG, "feed_tab")
+        Diag.log("ig heart: " + (if (home != null && click(home)) "to Home, then notifications" else "Home button not found"))
+        handler.postDelayed({
+            try { openInstagramNotifications(true) } catch (e: Throwable) { Diag.log("notifications failed: $e") }
+        }, 450)
+    }
 
     /**
      * The Notifications button on the Home cover. Instagram's own heart button sits in a top
@@ -1752,6 +1869,7 @@ class BlockerService : AccessibilityService() {
     private fun openInstagramNotifications(firstTry: Boolean) {
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         if (root?.packageName?.toString() != IG) return
+        if (firstTry) igHopUntil = maxOf(igHopUntil, SystemClock.uptimeMillis() + 4_000)
 
         // 0. Instagram's heart button by its id (seen on a real device: "notification").
         val known = try { root.findAccessibilityNodeInfosByViewId("$IG:id/notification")?.firstOrNull() } catch (_: Exception) { null }
@@ -1916,6 +2034,29 @@ class BlockerService : AccessibilityService() {
         setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
         if (onWatchPage) youtubeAutoplayOff(root)
 
+        // Liked videos is a queue that plays on by itself, liked Shorts included: closed.
+        if (shortsId == null && (onWatchPage || selIndex == youIndex || you == null) && youtubeLiked(root, onWatchPage)) {
+            act(YT, if (onWatchPage) "yt:liked-playing" else "yt:liked-list") {
+                toastOnce("BackLife: Liked videos is off")
+                if (onWatchPage) {
+                    pressPause()
+                    ytCloseMiniUntil = SystemClock.uptimeMillis() + 4_000
+                }
+                back()
+            }
+            // What was just read is about to change; do not act on it a second time.
+            ytLikedSeen = false
+            ytLikedScanAt = SystemClock.uptimeMillis()
+            return
+        }
+        // After backing out of a liked video it lives on as the small player: close that too.
+        if (SystemClock.uptimeMillis() < ytCloseMiniUntil && !onWatchPage) {
+            byId(root, YT, "floaty_close_button")?.let {
+                ytCloseMiniUntil = 0L
+                Diag.log("yt: small player " + (if (click(it)) "closed" else "close button did not respond"))
+            }
+        }
+
         if (shortsId != null) {
             act(YT, "yt:shorts($shortsId)") {
                 if (you != null && selIndex != youIndex && click(you)) "tapped ${labels[youIndex]}" else back()
@@ -1954,6 +2095,30 @@ class BlockerService : AccessibilityService() {
     private var ytAutoplayAt = 0L
     private var ytAutoplayTries = 0
     private var ytDumpAt = 0L
+    private var ytLikedScanAt = 0L
+    private var ytLikedSeen = false
+    private var ytCloseMiniUntil = 0L
+
+    /**
+     * The Liked videos list (its heading with the "Play all" / "Shuffle" buttons under it),
+     * or a video playing from it (the bar under the player names the list). The You page
+     * also shows the words, on the card that leads there; that is not it.
+     */
+    private fun youtubeLiked(root: AccessibilityNodeInfo, playing: Boolean): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - ytLikedScanAt < 800) return ytLikedSeen
+        ytLikedScanAt = now
+        fun shows(word: String, exact: Boolean) = try {
+            root.findAccessibilityNodeInfosByText(word)?.any { n ->
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: ""
+                n.isVisibleToUser && (if (exact) t.equals(word, ignoreCase = true) else t.startsWith(word, ignoreCase = true))
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+        ytLikedSeen = shows("Liked videos", exact = false) && (playing || shows("Shuffle", exact = true) || shows("Play all", exact = true))
+        return ytLikedSeen
+    }
     private var ytDumpReads = 0
     private var ytReplay: AccessibilityNodeInfo? = null
     private var ytReplayScanAt = 0L
@@ -2184,6 +2349,8 @@ class BlockerService : AccessibilityService() {
         private const val OPEN_GRACE_MS = 1_200L
         private const val SMALL_WINDOW_MS = 900L
         private const val SLOW_DELAY_MS = 500L
+        /** Home seen this soon after another tab: it was reached by Back, not by opening the app. */
+        private const val TAB_BACK_MS = 2_500L
         private const val SYSTEM_UI = "com.android.systemui"
         private const val FLOAT_MS = 1_200L
         private const val FLOAT_SCAN_MS = 600L
