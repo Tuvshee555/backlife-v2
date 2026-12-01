@@ -92,6 +92,20 @@ pages and the link forwarders (`l.facebook.com`, `accounts.youtube.com`...) are 
 A sign-in window that shows only the bare host ("Continue with Facebook" on another site) is
 closed too; use another way to sign in there.
 
+## Sent reels
+
+A reel is allowed in one case: it was opened straight from a chat (Instagram), or Facebook
+was opened directly onto it from a link (it came from outside, typically Messenger). It then
+plays under a see-through cover that swallows every touch, so it cannot be swiped on to the
+endless reels behind it; Back, which is the system's, still works. Any other reel is closed.
+
+## Banned topics
+
+`blocker/Topics.kt`: YouTube videos and searches about manhwa-style recaps, and gaming of
+any kind except chess, are closed. It goes by words in the video's title and channel name
+(the first two entries of the list under the player) and in the search box. A video that
+names none of the words gets through. The same lists are in the computer script.
+
 ## YouTube extras
 
 - A finished video fills the player with more videos. When the player's middle button reads
@@ -133,6 +147,16 @@ over adb from a computer. Screen detection goes by English wording.
 - The best-known sites are also blocked in the hosts file.
 - A scheduled task, "BackLife Guard", runs as SYSTEM every 2 minutes and at startup and puts
   all of it back. Its log is `C:\ProgramData\BackLife\guard.log`.
+- **Shorts, Reels, TikTok.** TikTok is blocked outright. The Shorts and Reels addresses are
+  blocked by browser policy (`URLBlocklist`, Firefox `WebsiteFilter`), which stops them when
+  typed, opened as a link or reloaded. Policy cannot see an address that changes without a
+  page load, which is how clicking a Short inside YouTube works, so a second task, "BackLife
+  Watch", runs in the signed-in user's session: once a second it reads the title and address
+  bar of the browser window in front (through UI Automation, as a screen reader would) and
+  closes the tab with Ctrl+W when it is Shorts, Reels or TikTok.
+- **Banned topics.** The watcher closes YouTube tabs whose title or search is about manhwa
+  or gaming other than chess, by the same word lists as the phone. Its log is
+  `%LOCALAPPDATA%\BackLife\watch.log`; menu choice 5 shows what it reads from a browser.
 - To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
 
 - DNS typed in by hand on an adapter is noted before the first change and given back on

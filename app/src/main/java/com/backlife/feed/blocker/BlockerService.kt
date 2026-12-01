@@ -586,6 +586,7 @@ class BlockerService : AccessibilityService() {
         if (currentPkg == FB) {
             fbTabsSeen = false
             fbSeenThisVisit = false
+            fbSentReel = false
             fbScrolled = false
             fbSuspicious = false
             fbRecoverDone = false
@@ -636,6 +637,18 @@ class BlockerService : AccessibilityService() {
             fbHomeTab = found.firstOrNull { it.contentDescription?.toString()?.startsWith("Home, tab", ignoreCase = true) == true }
             when (val kind = facebookScreen(root, found.size)) {
                 "reel", "story" -> {
+                    // Facebook opened straight onto a reel, before any of its own screens
+                    // were seen: it came from a link someone sent. It may play, shielded
+                    // like Instagram's. One reached from inside Facebook is closed.
+                    if (kind == "reel" && !fbSeenThisVisit && !smallMode) {
+                        if (!fbSentReel) Diag.log("fb: opened on a reel from outside -> allowed, shielded")
+                        fbSentReel = true
+                        val r = Rect()
+                        root.getBoundsInScreen(r)
+                        r.top = maxOf(r.top, statusBarHeight())
+                        setCovers(mapOf("fb:reel_shield" to r), 0)
+                        return
+                    }
                     act(FB, "fb:$kind-viewer") { back() }
                     return
                 }
@@ -724,6 +737,7 @@ class BlockerService : AccessibilityService() {
     // What happened in Facebook since its tabs were last seen.
     private var fbTabsSeen = false
     private var fbSeenThisVisit = false
+    private var fbSentReel = false
     private var fbPrevSel: String? = null
     /** When a tab other than Home was last seen selected. */
     private var fbOtherTabAt = 0L
@@ -1129,13 +1143,13 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    private fun coverParams(r: Rect) = WindowManager.LayoutParams(
+    private fun coverParams(r: Rect, seeThrough: Boolean = false) = WindowManager.LayoutParams(
         r.width(), r.height(),
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.OPAQUE,
+        if (seeThrough) PixelFormat.TRANSLUCENT else PixelFormat.OPAQUE,
     ).apply {
         gravity = Gravity.TOP or Gravity.START
         x = r.left
@@ -1162,17 +1176,19 @@ class BlockerService : AccessibilityService() {
         }
         for ((key, r) in wanted) {
             val existing = covers[key]
+            // A shield is see-through: the reel under it plays, but cannot be swiped or tapped.
+            val shield = key.endsWith(":reel_shield")
             try {
                 if (existing == null) {
                     val v = buildCover(key)
-                    paintCover(v, color)
-                    wm.addView(v, coverParams(r))
+                    if (!shield) paintCover(v, color)
+                    wm.addView(v, coverParams(r, shield))
                     covers[key] = Cover(v, Rect(r))
                     Diag.log("cover + $key [${r.left},${r.top} ${r.right},${r.bottom}]")
                 } else {
-                    paintCover(existing.view, color)
+                    if (!shield) paintCover(existing.view, color)
                     if (existing.rect != r && !holdingOptimistic()) {
-                        wm.updateViewLayout(existing.view, coverParams(r))
+                        wm.updateViewLayout(existing.view, coverParams(r, shield))
                         existing.rect.set(r)
                     }
                 }
@@ -1208,6 +1224,30 @@ class BlockerService : AccessibilityService() {
      * an icon in a soft circle, a title, one quiet line, and for Instagram Home a button.
      */
     private fun buildCover(key: String): View {
+        if (key.endsWith(":reel_shield")) {
+            val d = resources.displayMetrics.density
+            return android.widget.FrameLayout(this).apply {
+                setBackgroundColor(0x00000000)
+                isClickable = true // swallows every touch; Back is the system's and still works
+                addView(
+                    TextView(this@BlockerService).apply {
+                        text = "Sent to you \u00B7 swipe from the edge to go back"
+                        textSize = 12f
+                        setTextColor(0xFFFFFFFF.toInt())
+                        setPadding((14 * d).toInt(), (7 * d).toInt(), (14 * d).toInt(), (7 * d).toInt())
+                        background = GradientDrawable().apply {
+                            cornerRadius = 16 * d
+                            setColor(0x99000000.toInt())
+                        }
+                    },
+                    android.widget.FrameLayout.LayoutParams(
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+                    ).apply { topMargin = (10 * d).toInt() },
+                )
+            }
+        }
         if (key == "ig:feed_tab") {
             return ImageView(this).apply {
                 setImageDrawable(ContextCompat.getDrawable(this@BlockerService, R.drawable.ic_cover_heart)?.mutate())
@@ -1711,6 +1751,21 @@ class BlockerService : AccessibilityService() {
         ) {
             return // reopening: not drawn yet (an open chat is recognised by its message box)
         }
+        // A reel opened straight from a chat is one a friend sent: it may play, under a shield
+        // that swallows touches, so it cannot be swiped on to the endless ones after it.
+        val nowChat = SystemClock.uptimeMillis()
+        if (byId(root, IG, "row_thread_composer_edittext") != null) igChatAt = nowChat
+        val sentReel = viewer != null && (igSentReel || nowChat - igChatAt < 3_000)
+        if (sentReel != igSentReel) Diag.log(if (sentReel) "ig: reel opened from a chat -> allowed, shielded" else "ig: sent reel closed")
+        igSentReel = sentReel
+        if (sentReel && !smallMode) {
+            note("ig sent reel")
+            val r = Rect()
+            root.getBoundsInScreen(r)
+            r.top = maxOf(r.top, statusBarHeight())
+            setCovers(mapOf("ig:reel_shield" to r), 0)
+            return
+        }
         // The Saved page is a wall of saved reels and videos: closed.
         if (instagramSaved(root)) {
             act(IG, "ig:saved") {
@@ -1818,6 +1873,9 @@ class BlockerService : AccessibilityService() {
     private var igOtherTabAt = 0L
     /** While the heart is fetching notifications, Home may be passed through. */
     private var igHopUntil = 0L
+    /** When an open chat was last on screen. */
+    private var igChatAt = 0L
+    private var igSentReel = false
     private var igSavedScanAt = 0L
     private var igSavedSeen = false
 
@@ -2034,6 +2092,22 @@ class BlockerService : AccessibilityService() {
         setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
         if (onWatchPage) youtubeAutoplayOff(root)
 
+        // Banned topics, by the words in the video's title and channel, or in the search.
+        val topic = if (shortsId == null) youtubeTopic(root, onWatchPage) else null
+        if (topic != null) {
+            act(YT, "yt:topic($topic)") {
+                toastOnce("BackLife: $topic videos are off")
+                if (onWatchPage) {
+                    pressPause()
+                    ytCloseMiniUntil = SystemClock.uptimeMillis() + 4_000
+                }
+                back()
+            }
+            ytTopic = null
+            ytTopicAt = SystemClock.uptimeMillis()
+            return
+        }
+
         // Liked videos is a queue that plays on by itself, liked Shorts included: closed.
         if (shortsId == null && (onWatchPage || selIndex == youIndex || you == null) && youtubeLiked(root, onWatchPage)) {
             act(YT, if (onWatchPage) "yt:liked-playing" else "yt:liked-list") {
@@ -2095,6 +2169,52 @@ class BlockerService : AccessibilityService() {
     private var ytAutoplayAt = 0L
     private var ytAutoplayTries = 0
     private var ytDumpAt = 0L
+    private var ytTopicAt = 0L
+    private var ytTopic: String? = null
+
+    /**
+     * Which banned topic, if any, this screen is about. On a video page it reads the top of
+     * the list under the player: its first two entries hold the title and the channel (the
+     * suggestions further down are other videos and must not count). Elsewhere it reads the
+     * search that was made.
+     */
+    private fun youtubeTopic(root: AccessibilityNodeInfo, playing: Boolean): String? {
+        val now = SystemClock.uptimeMillis()
+        val since = now - ytTopicAt
+        if (!(since > 4_000 || ytDirty && since > 900)) return ytTopic
+        ytTopicAt = now
+        ytDirty = false
+        val sb = StringBuilder()
+        if (playing) {
+            val list = ytWatchList
+            var seen = 0
+            fun walk(n: AccessibilityNodeInfo, depth: Int) {
+                if (seen++ > 70 || depth > 9) return
+                (n.text ?: n.contentDescription)?.let { if (it.length in 2..300) sb.append(it).append(" | ") }
+                for (i in 0 until n.childCount) {
+                    val c = try { n.getChild(i) } catch (_: Exception) { null } ?: continue
+                    walk(c, depth + 1)
+                }
+            }
+            if (list != null) {
+                for (i in 0 until minOf(list.childCount, 2)) {
+                    val c = try { list.getChild(i) } catch (_: Exception) { null } ?: continue
+                    walk(c, 0)
+                }
+            }
+        } else {
+            for (id in listOf("search_query", "search_edit_text")) {
+                val n = byId(root, YT, id) ?: continue
+                if (n.isFocused) continue // still being typed
+                (n.text ?: n.contentDescription)?.let { sb.append(it).append(" | ") }
+            }
+        }
+        val found = if (sb.isEmpty()) null else Topics.banned(sb.toString())
+        if (found != null && found != ytTopic) Diag.log("yt topic=$found in \"${sb.toString().take(120)}\"")
+        ytTopic = found
+        return found
+    }
+
     private var ytLikedScanAt = 0L
     private var ytLikedSeen = false
     private var ytCloseMiniUntil = 0L

@@ -19,7 +19,11 @@ exit /b
 #   3. The best-known sites are also blocked in the hosts file.
 #   4. A scheduled task ("BackLife Guard", runs as SYSTEM every 2 minutes and at startup)
 #      puts all of the above back whenever something changes it.
-#   5. Turning it off: ask here, wait 7 days (counted by internet time), and the guard
+#   5. Shorts, Reels and TikTok: blocked by browser policy when typed or opened as a link,
+#      and a small watcher in your own session ("BackLife Watch") closes the tab when one
+#      is reached by clicking around inside YouTube, Instagram or Facebook. The watcher also
+#      closes YouTube tabs about the banned topics (manhwa, gaming other than chess).
+#   6. Turning it off: ask here, wait 7 days (counted by internet time), and the guard
 #      removes everything itself.
 #
 # Limits, stated plainly: this version leaves the Windows account an administrator, so
@@ -28,6 +32,9 @@ exit /b
 $ErrorActionPreference = 'Continue'
 $Dir   = Join-Path $env:ProgramData 'BackLife'
 $Guard = Join-Path $Dir 'guard.ps1'
+$Watch = Join-Path $Dir 'watch.ps1'
+$WatchTask = 'BackLife Watch'
+$WatchLog = Join-Path (Join-Path $env:LOCALAPPDATA 'BackLife') 'watch.log'
 $Flag  = Join-Path $Dir 'on.flag'
 $Req   = Join-Path $Dir 'request.txt'
 $Log   = Join-Path $Dir 'guard.log'
@@ -46,7 +53,9 @@ $Log   = Join-Path $Dir 'guard.log'
 $Mode  = Join-Path $Dir 'dns-mode.txt'
 $Orig  = Join-Path $Dir 'dns-before.txt'
 $HostsFail = Join-Path $Dir 'hosts-failed.txt'
+$WatchFile = Join-Path $Dir 'watch.ps1'
 $Task  = 'BackLife Guard'
+$WatchTask = 'BackLife Watch'
 $WaitDays = 7
 
 $Providers = @(
@@ -61,7 +70,9 @@ $Sites = @(
     'tnaflix.com', 'porn.com', 'porndig.com', 'pornone.com', 'motherless.com', 'rule34.xxx', 'nhentai.net',
     'hentaihaven.xxx', 'hanime.tv', 'e-hentai.org', 'gelbooru.com', 'chaturbate.com', 'stripchat.com',
     'bongacams.com', 'cam4.com', 'livejasmin.com', 'onlyfans.com', 'fansly.com', 'brazzers.com',
-    'xhamster.desi', 'xvideos2.com', 'daftsex.com', 'sxyprn.com', 'thumbzilla.com', 'pornhubpremium.com'
+    'xhamster.desi', 'xvideos2.com', 'daftsex.com', 'sxyprn.com', 'thumbzilla.com', 'pornhubpremium.com',
+    # Short-video sites with nothing else on them.
+    'tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'
 )
 
 $ChromiumKeys = @(
@@ -85,6 +96,20 @@ $ExtraValues = @(
     @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Locked', 1, 'DWord'),
     @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\Proxy', 'Mode', 'system', 'String'),
     @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\Proxy', 'Locked', 1, 'DWord')
+)
+
+# Shorts and Reels by address. Browser policy stops these when typed, opened as a link or
+# reloaded; the watcher handles the ones reached by clicking around inside the sites.
+$ChromiumBlock = @(
+    'youtube.com/shorts', 'youtube.com/feed/shorts', 'youtube.com/hashtag/shorts',
+    'instagram.com/reels', 'instagram.com/reel', 'facebook.com/reel', 'facebook.com/reels', 'facebook.com/watch',
+    'fb.watch', 'tiktok.com'
+)
+$FirefoxBlockKey = 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block'
+$FirefoxBlock = @(
+    '*://*.youtube.com/shorts/*', '*://*.youtube.com/feed/shorts*', '*://*.instagram.com/reels/*',
+    '*://*.instagram.com/reel/*', '*://*.facebook.com/reel/*', '*://*.facebook.com/reels/*',
+    '*://*.facebook.com/watch/*', '*://fb.watch/*', '*://*.tiktok.com/*'
 )
 
 function Log([string]$m) {
@@ -207,6 +232,65 @@ function Remove-Reg([string]$path, [string]$name) {
     try { if (Test-Path $path) { Remove-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue } } catch { }
 }
 
+# A browser "list" policy is a registry key holding values named 1, 2, 3... with no gaps.
+# Entries that are not ours are kept in front; ours are added ($on) or taken out.
+function Set-ListPolicy([string]$key, $mine, [bool]$on) {
+    try {
+        $have = @()
+        if (Test-Path $key) {
+            $props = Get-ItemProperty -Path $key
+            $i = 1
+            while ($true) {
+                $v = $props."$i"
+                if ($null -eq $v) { break }
+                $have += "$v"
+                $i++
+            }
+        }
+        $want = @($have | Where-Object { $mine -notcontains $_ })
+        if ($on) { $want += @($mine) }
+        if (Same $have $want) { return }
+        if (Test-Path $key) { foreach ($n in 1..($have.Count + 1)) { Remove-ItemProperty -Path $key -Name "$n" -ErrorAction SilentlyContinue } }
+        if ($want.Count -gt 0) {
+            if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+            $i = 1
+            foreach ($w in $want) {
+                New-ItemProperty -Path $key -Name "$i" -Value $w -PropertyType String -Force | Out-Null
+                $i++
+            }
+        }
+        $check = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue)."$($want.Count)"
+        if (($want.Count -eq 0) -or ("$check" -eq "$($want[$want.Count - 1])")) { Log ('address list ' + $(if ($on) { 'set' } else { 'removed' }) + ' under ' + $key) }
+    } catch { }
+}
+
+# The watcher has to run as the signed-in user, in their session, to see their windows:
+# a task for the Users group, started at sign-in and looked at again every 3 minutes
+# (a second copy is refused while one is running, so that only restarts it if it was stopped).
+function Ensure-Watch {
+    if (-not (Test-Path $WatchFile)) { return }
+    $t = $null
+    try { $t = Get-ScheduledTask -TaskName $WatchTask -ErrorAction Stop } catch { }
+    if ($t) { return }
+    try {
+        # conhost --headless: no console window flashes up at sign-in.
+        $arg = '--headless powershell.exe -Sta -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $WatchFile + '"'
+        $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $arg
+        $logon = New-ScheduledTaskTrigger -AtLogOn
+        $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 3)
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+        # S-1-5-32-545 is the Users group under any Windows language.
+        $who = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+        Register-ScheduledTask -TaskName $WatchTask -Action $action -Trigger @($logon, $every) -Settings $settings -Principal $who -Force -ErrorAction Stop | Out-Null
+        Log 'watcher task added'
+    } catch {
+        if (-not (Test-Path (Join-Path $Dir 'watch-failed.txt'))) {
+            Log ('watcher task could not be added: ' + $_.Exception.Message)
+            Set-Content -Path (Join-Path $Dir 'watch-failed.txt') -Value 'x' -Encoding ASCII
+        }
+    }
+}
+
 function Get-HostsPath { return (Join-Path $env:SystemRoot 'System32\drivers\etc\hosts') }
 
 # Rewrites the block between the two marker lines; everything else in the file is kept.
@@ -275,7 +359,11 @@ function Remove-Lock {
     Set-HostsBlock $false
     foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Remove-Reg $k $v[0] } }
     foreach ($v in $ExtraValues) { Remove-Reg $v[0] $v[1] }
-    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail -Force -ErrorAction SilentlyContinue
+    foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $false }
+    Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $false
+    try { Unregister-ScheduledTask -TaskName $WatchTask -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $WatchTask /F | Out-Null }
+    # The watcher sees the flag gone and stops by itself within half a minute.
+    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
     try { Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $Task /F | Out-Null }
     Log 'unlock: done'
 }
@@ -322,7 +410,254 @@ if ($pick) {
 
 foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Set-Reg $k $v[0] $v[1] $v[2] } }
 foreach ($v in $ExtraValues) { Set-Reg $v[0] $v[1] $v[2] $v[3] }
+foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $true }
+Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $true
 Set-HostsBlock $true
+Ensure-Watch
+'@
+
+# ------------------------------------------------------------------ the watcher
+# Written to C:\ProgramData\BackLife\watch.ps1 and run in the signed-in user's session.
+$WatchText = @'
+# BackLife PC watcher. Do not edit: it is rewritten by BackLifePC.cmd.
+#
+# Runs in the signed-in user's session (the guard runs as SYSTEM and cannot see windows).
+# Once a second it looks at the browser window in front: its title, and the address in its
+# address bar, read the way a screen reader would. Shorts, Reels, TikTok and the banned
+# YouTube topics get their tab closed (Ctrl+W). Browser policy already blocks these
+# addresses when typed or opened as links; this catches the ones reached by clicking around
+# inside YouTube, Instagram and Facebook, which change the address without loading a page.
+param([switch]$Probe)
+$ErrorActionPreference = 'SilentlyContinue'
+$Flag = Join-Path (Join-Path $env:ProgramData 'BackLife') 'on.flag'
+$LogDir = Join-Path $env:LOCALAPPDATA 'BackLife'
+$Log = Join-Path $LogDir 'watch.log'
+
+$Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'firefox', 'chromium', 'librewolf', 'waterfox', 'zen', 'thorium', 'arc', 'yandex', 'browser')
+
+# The same word lists as the phone app (app/.../blocker/Topics.kt). Keep the two alike.
+$Manhwa = '\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b'
+$Gaming = '\b(cs ?go|cs:go|cs ?2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|warzone|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|among us|gameplay|gaming|gamer|gamers|walkthrough|playthrough|let''?s play|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b'
+$Chess = '\b(chess|lichess|checkmate|grandmaster|gothamchess|magnus|hikaru)\b'
+
+function Log([string]$m) {
+    try {
+        if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
+        if ((Test-Path $Log) -and ((Get-Item $Log).Length -gt 100kb)) {
+            $keep = @(Get-Content -Path $Log -Tail 200)
+            Set-Content -Path $Log -Value $keep -Encoding UTF8
+        }
+        Add-Content -Path $Log -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $m) -Encoding UTF8
+    } catch { }
+}
+
+function Get-Topic([string]$text) {
+    $t = "$text".ToLowerInvariant()
+    if ($t -match $Manhwa) { return 'manhwa' }
+    if (($t -match $Gaming) -and ($t -notmatch $Chess)) { return 'gaming' }
+    return $null
+}
+
+# What is wrong with this tab, or nothing. $url is the address bar's text (with or without
+# https://, possibly empty when it could not be read); $title is the window's title.
+function Get-Verdict([string]$url, [string]$title) {
+    $u = "$url".Trim().ToLowerInvariant()
+    $site = ''
+    $path = ''
+    $query = ''
+    if ($u -and ($u -notmatch '\s')) {
+        $u = $u -replace '^[a-z][a-z0-9+.-]*://', ''
+        $m = [regex]::Match($u, '^([^/?#:]*)(?::\d+)?([^?#]*)(?:\?([^#]*))?')
+        $site = $m.Groups[1].Value.TrimEnd('.')
+        $path = $m.Groups[2].Value
+        $query = $m.Groups[3].Value
+    }
+    function On([string]$d) { return (($site -eq $d) -or $site.EndsWith('.' + $d)) }
+
+    if (On 'tiktok.com') { return 'tiktok' }
+    if (On 'youtube.com') {
+        if ($path -match '^/(shorts|feed/shorts|hashtag/shorts)(/|$)') { return 'shorts' }
+        $text = "$title"
+        if ($path -like '/results*') {
+            foreach ($pair in ($query -split '&')) {
+                if ($pair -like 'search_query=*') {
+                    try { $text += ' ' + [Uri]::UnescapeDataString($pair.Substring(13).Replace('+', ' ')) } catch { }
+                }
+            }
+        }
+        return (Get-Topic $text)
+    }
+    if (On 'instagram.com') {
+        if ($path -match '^/(reels?|[^/]+/reels?)(/|$)') { return 'reels' }
+        return $null
+    }
+    if (On 'fb.watch') { return 'reels' }
+    if (On 'facebook.com') {
+        if ($path -match '^/(reel|reels|watch)(/|$)') { return 'reels' }
+        return $null
+    }
+    # The address could not be read: a YouTube tab still names itself in the title.
+    if ((-not $site) -and ("$title".ToLowerInvariant() -match ' - youtube\b')) { return (Get-Topic $title) }
+    return $null
+}
+
+if ($env:BL_WATCH_TEST) { return } # only the functions above: for checking them without Windows
+
+if (-not (Test-Path $Flag)) { return }
+$mutex = New-Object System.Threading.Mutex($false, 'Local\BackLifeWatch')
+if (-not $Probe) {
+    $mine = $false
+    try { $mine = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
+    if (-not $mine) { return } # one is already running for this user
+}
+
+try {
+    Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+    Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    Add-Type -Namespace BL -Name Win -ErrorAction Stop -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
+} catch {
+    Log ('could not start: ' + $_.Exception.Message)
+    return
+}
+
+$Walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$TypeEdit = [System.Windows.Automation.ControlType]::Edit
+$TypeCombo = [System.Windows.Automation.ControlType]::ComboBox
+$TypeDoc = [System.Windows.Automation.ControlType]::Document
+
+# The address bar of a browser window. Walks the browser's own controls level by level and
+# never steps into the page itself (a Document), which is large and belongs to the website.
+function Find-Bar($window) {
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($window)
+    $seen = 0
+    $firstEdit = $null
+    while (($queue.Count -gt 0) -and ($seen -lt 2500)) {
+        $e = $queue.Dequeue()
+        $seen++
+        $type = $null
+        try { $type = $e.Current.ControlType } catch { continue }
+        if ($type -eq $TypeDoc) { continue }
+        if (($type -eq $TypeEdit) -or ($type -eq $TypeCombo)) {
+            $id = "$($e.Current.AutomationId)"
+            $name = "$($e.Current.Name)"
+            if (($type -eq $TypeEdit) -and (($id -eq 'urlbar-input') -or ($name -match 'address|enter address|URL'))) { return $e }
+            if (($type -eq $TypeEdit) -and (-not $firstEdit)) { $firstEdit = $e }
+        }
+        $c = $null
+        try { $c = $Walker.GetFirstChild($e) } catch { }
+        while ($c) {
+            $queue.Enqueue($c)
+            try { $c = $Walker.GetNextSibling($c) } catch { $c = $null }
+        }
+    }
+    return $firstEdit
+}
+
+function Read-Bar($bar) {
+    $p = $null
+    if ($bar.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { return "$($p.Current.Value)" }
+    return $null
+}
+
+$procNames = @{}
+function Get-ProcName([uint32]$id) {
+    if ($procNames.ContainsKey($id)) { return $procNames[$id] }
+    $n = ''
+    try { $n = [System.Diagnostics.Process]::GetProcessById([int]$id).ProcessName.ToLowerInvariant() } catch { }
+    if ($procNames.Count -gt 200) { $procNames.Clear() }
+    $procNames[$id] = $n
+    return $n
+}
+
+$bars = @{}     # window handle -> its address bar
+$retryAt = @{}  # window handle -> when to look for the bar again after not finding one
+$said = @{}     # things logged once
+
+# One look at the window in front. Returns what it saw, for -Probe.
+function Step {
+    $h = [BL.Win]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) { return $null }
+    $procId = [uint32]0
+    [void][BL.Win]::GetWindowThreadProcessId($h, [ref]$procId)
+    $proc = Get-ProcName $procId
+    if ($Browsers -notcontains $proc) { return @{ Proc = $proc; Browser = $false } }
+    $sb = New-Object System.Text.StringBuilder 600
+    [void][BL.Win]::GetWindowText($h, $sb, 600)
+    $title = $sb.ToString()
+    $key = $h.ToInt64()
+    $url = $null
+    $typing = $false
+    $barName = ''
+    $now = Get-Date
+    $bar = $bars[$key]
+    if ((-not $bar) -and ((-not $retryAt.ContainsKey($key)) -or ($now -ge $retryAt[$key]))) {
+        try { $bar = Find-Bar ([System.Windows.Automation.AutomationElement]::FromHandle($h)) } catch { $bar = $null }
+        if ($bar) {
+            if ($bars.Count -gt 50) { $bars.Clear() }
+            $bars[$key] = $bar
+            if (-not $said.ContainsKey("bar:$proc")) { $said["bar:$proc"] = 1; Log ("$proc" + ': address bar found ("' + $bar.Current.Name + '")') }
+        } else {
+            if ($retryAt.Count -gt 200) { $retryAt.Clear() }
+            $retryAt[$key] = $now.AddSeconds(15)
+            if (-not $said.ContainsKey("nobar:$proc")) { $said["nobar:$proc"] = 1; Log ("$proc" + ': address bar NOT found; going by window titles only') }
+        }
+    }
+    if ($bar) {
+        try {
+            $barName = "$($bar.Current.Name)"
+            $typing = [bool]$bar.Current.HasKeyboardFocus
+            $url = Read-Bar $bar
+        } catch {
+            $bars.Remove($key) # the window changed under us; look again next time
+            $url = $null
+        }
+    }
+    # While the address is being typed it is half a word, not where the tab is.
+    $verdict = Get-Verdict $(if ($typing) { '' } else { $url }) $title
+    return @{ Proc = $proc; Browser = $true; Title = $title; Url = $url; Typing = $typing; Bar = $barName; Verdict = $verdict; Handle = $h }
+}
+
+if ($Probe) {
+    Write-Host '  Click on your browser window now. Reading it in 6 seconds...'
+    Start-Sleep -Seconds 6
+    $s = Step
+    if (-not $s) { Write-Host '  No window is in front.'; return }
+    Write-Host ('  Program in front : ' + $s.Proc + $(if ($s.Browser) { '' } else { '  (not a browser this knows)' }))
+    if ($s.Browser) {
+        Write-Host ('  Window title     : ' + $s.Title)
+        Write-Host ('  Address bar      : ' + $(if ($s.Bar) { 'found ("' + $s.Bar + '")' } else { 'NOT FOUND' }))
+        Write-Host ('  Address read     : ' + $s.Url)
+        Write-Host ('  Would close it   : ' + $(if ($s.Verdict) { 'YES (' + $s.Verdict + ')' } else { 'no' }))
+    }
+    return
+}
+
+Log 'watcher started'
+$lastClose = [DateTime]::MinValue
+$tick = 0
+while ($true) {
+    Start-Sleep -Milliseconds 1000
+    $tick++
+    if (($tick % 20) -eq 0) { if (-not (Test-Path $Flag)) { Log 'lock is off: watcher stops'; break } }
+    try {
+        $s = Step
+        if ($s -and $s.Browser -and $s.Verdict -and (((Get-Date) - $lastClose).TotalMilliseconds -gt 1500)) {
+            # Only if that same window is still the one in front: the keys go to whatever is.
+            if ([BL.Win]::GetForegroundWindow() -eq $s.Handle) {
+                [System.Windows.Forms.SendKeys]::SendWait('^w')
+                $lastClose = Get-Date
+                $where = "$($s.Url)"
+                if ($where.Length -gt 70) { $where = $where.Substring(0, 70) }
+                Log ('closed a tab (' + $s.Verdict + ') ' + $s.Proc + ' ' + $where)
+            }
+        }
+    } catch {
+        if (-not $said.ContainsKey('err')) { $said['err'] = 1; Log ('error: ' + $_.Exception.Message) }
+    }
+}
+try { $mutex.ReleaseMutex() } catch { }
 '@
 
 # ------------------------------------------------------------------ this window
@@ -376,6 +711,21 @@ function Test-Filter {
         if (($code -eq 9003) -or ($code -eq 9501) -or ("$($_.Exception.Message)" -match 'not exist|NXDOMAIN|No such')) { return $true }
         return $null
     }
+}
+
+function Get-Watchers {
+    try {
+        return @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction Stop | Where-Object { "$($_.CommandLine)" -like '*BackLife\watch.ps1*' })
+    } catch { return @() }
+}
+
+function Stop-Watchers {
+    foreach ($w in Get-Watchers) { try { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue } catch { } }
+}
+
+function Probe-Watch {
+    if (-not (Test-Path $Watch)) { Write-Host '  Turn the lock on first (choice 1).'; return }
+    & powershell.exe -Sta -NoProfile -ExecutionPolicy Bypass -File $Watch -Probe
 }
 
 function Run-Guard {
@@ -443,6 +793,10 @@ function Show-Status {
             Write-Host ('  DNS on "' + $c.InterfaceAlias + '": ' + ($dns -join ', '))
         }
     } catch { }
+    $wt = $null
+    try { $wt = Get-ScheduledTask -TaskName $WatchTask -ErrorAction Stop } catch { }
+    $running = @(Get-Watchers).Count
+    Write-Host ('  Shorts/Reels watcher: ' + $(if (-not $wt) { 'task MISSING (choose 1 to repair)' } elseif ($running -gt 0) { 'running' } else { 'NOT running yet (starts at sign-in, or within 3 minutes)' }))
     $f = Test-Filter
     if ($f -eq $true) { Write-Host '  Filter check: WORKING (an adult site is being blocked).' }
     elseif ($f -eq $false) { Write-Host '  Filter check: NOT BLOCKING right now. If this stays after 5 minutes, tell Claude.' }
@@ -463,6 +817,10 @@ function Show-Status {
         Write-Host '  Last lines of the guard log:'
         Get-Content -Path $Log -Tail 6 | ForEach-Object { Write-Host ('    ' + $_) }
     }
+    if (Test-Path $WatchLog) {
+        Write-Host '  Last lines of the watcher log:'
+        Get-Content -Path $WatchLog -Tail 6 | ForEach-Object { Write-Host ('    ' + $_) }
+    }
 }
 
 function Turn-On {
@@ -470,8 +828,10 @@ function Turn-On {
     if (-not $repair) {
         Write-Host ''
         Write-Host '  This blocks adult sites on this whole computer, for every browser and every'
-        Write-Host '  Windows user. It puts itself back if changed. To turn it off you have to ask'
-        Write-Host ('  here and then wait ' + $WaitDays + ' days.')
+        Write-Host '  Windows user. It also closes YouTube Shorts, Instagram and Facebook Reels,'
+        Write-Host '  TikTok, and YouTube videos about manhwa or gaming (chess is allowed).'
+        Write-Host '  It puts itself back if changed. To turn it off you have to ask here and then'
+        Write-Host ('  wait ' + $WaitDays + ' days.')
         Write-Host ''
         $a = Read-Host '  Type YES to turn it on'
         if ($a -ne 'YES') { Write-Host '  Nothing was changed.'; return }
@@ -479,6 +839,7 @@ function Turn-On {
     try {
         if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
         Set-Content -Path $Guard -Value $GuardText -Encoding ASCII -ErrorAction Stop
+        Set-Content -Path $Watch -Value $WatchText -Encoding ASCII -ErrorAction Stop
         if (-not $repair) { Set-Content -Path $Flag -Value ((Get-Date).ToString('o')) -Encoding ASCII -ErrorAction Stop }
     } catch {
         Write-Host ('  Could not write to ' + $Dir + ': ' + $_.Exception.Message)
@@ -487,8 +848,12 @@ function Turn-On {
     }
     if (Register-Guard) { Write-Host '  Guard task added.' } else { Write-Host '  The guard task could NOT be added. Send Claude a photo of this window.' }
     Write-Host '  Applying the filter (takes a few seconds)...'
+    # A watcher from an older version of this file is stopped so the new one takes over.
+    try { Stop-ScheduledTask -TaskName $WatchTask -ErrorAction SilentlyContinue } catch { }
+    Stop-Watchers
     Run-Guard
-    Start-Sleep -Seconds 2
+    try { Start-ScheduledTask -TaskName $WatchTask -ErrorAction Stop } catch { Write-Host '  (the watcher will start at your next sign-in)' }
+    Start-Sleep -Seconds 4
     Show-Status
     Write-Host ''
     Write-Host '  Close and reopen your browsers. They will say "managed by your organization";'
@@ -541,6 +906,7 @@ while ($true) {
     Write-Host '   2  Show status'
     Write-Host ('   3  Ask to unlock (takes ' + $WaitDays + ' days)')
     Write-Host '   4  Cancel the unlock request'
+    Write-Host '   5  Test: show what the watcher reads from your browser'
     Write-Host '   0  Close'
     Write-Host ''
     $c = Read-Host '  Type a number and press Enter'
@@ -549,7 +915,8 @@ while ($true) {
         '2' { Show-Status }
         '3' { Ask-Unlock }
         '4' { Cancel-Unlock }
+        '5' { Probe-Watch }
         '0' { return }
-        default { Write-Host '  Type 1, 2, 3, 4 or 0.' }
+        default { Write-Host '  Type 1, 2, 3, 4, 5 or 0.' }
     }
 }
