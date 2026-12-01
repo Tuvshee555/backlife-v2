@@ -154,6 +154,11 @@ over adb from a computer. Screen detection goes by English wording.
   Watch", runs in the signed-in user's session: once a second it reads the title and address
   bar of the browser window in front (through UI Automation, as a screen reader would) and
   closes the tab with Ctrl+W when it is Shorts, Reels or TikTok.
+- **A blocker extension, fixed in place.** Chrome and Brave are told by policy
+  (`ExtensionInstallForcelist`) to install "North. Focus & Distraction Blocker" from the
+  Chrome Web Store, the owner's own choice of extension. A policy-installed extension cannot
+  be removed or switched off. Incognito and guest windows, where extensions do not run, are
+  switched off too. The extension's settings remain its own; the script cannot set them.
 - **Banned topics.** The watcher closes YouTube tabs whose title or search is about manhwa
   or gaming other than chess, by the same word lists as the phone. Its log is
   `%LOCALAPPDATA%\BackLife\watch.log`; menu choice 5 shows what it reads from a browser.

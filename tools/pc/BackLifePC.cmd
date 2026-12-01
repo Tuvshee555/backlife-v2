@@ -23,7 +23,10 @@ exit /b
 #      and a small watcher in your own session ("BackLife Watch") closes the tab when one
 #      is reached by clicking around inside YouTube, Instagram or Facebook. The watcher also
 #      closes YouTube tabs about the banned topics (manhwa, gaming other than chess).
-#   6. Turning it off: ask here, wait 7 days (counted by internet time), and the guard
+#   6. Chrome and Brave are made to install the "North" blocker extension and keep it:
+#      it cannot be removed or switched off, and incognito and guest windows, where
+#      extensions do not run, are switched off.
+#   7. Turning it off: ask here, wait 7 days (counted by internet time), and the guard
 #      removes everything itself.
 #
 # Limits, stated plainly: this version leaves the Windows account an administrator, so
@@ -87,10 +90,16 @@ $ChromiumKeys = @(
 $ChromiumValues = @(
     @('DnsOverHttpsMode', 'off', 'String'),
     @('ForceGoogleSafeSearch', 1, 'DWord'),
-    @('ProxySettings', '{"ProxyMode":"system"}', 'String')
+    @('ProxySettings', '{"ProxyMode":"system"}', 'String'),
+    # Incognito windows and guest mode run without extensions, so the blocker extension
+    # below would simply not be there. Both are switched off.
+    @('IncognitoModeAvailability', 1, 'DWord'),
+    @('BrowserGuestModeEnabled', 0, 'DWord')
 )
 $ExtraValues = @(
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'ForceBingSafeSearch', 2, 'DWord'),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'InPrivateModeAvailability', 1, 'DWord'),
+    @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox', 'DisablePrivateBrowsing', 1, 'DWord'),
     @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'TorDisabled', 1, 'DWord'),
     @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'BraveVPNDisabled', 1, 'DWord'),
     @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Enabled', 0, 'DWord'),
@@ -106,6 +115,12 @@ $ChromiumBlock = @(
     'instagram.com/reels', 'instagram.com/reel', 'facebook.com/reel', 'facebook.com/reels', 'facebook.com/watch',
     'fb.watch', 'tiktok.com'
 )
+# Extensions the browser must have and will not let anyone remove or switch off: "North.
+# Focus & Distraction Blocker" from the Chrome Web Store, chosen by the owner of this
+# computer. A browser on a home PC accepts this only for extensions from its own store,
+# which this one is for Chrome and Brave. Its settings are still its own: use its lockdown.
+$ForcedExtensions = @('bbfpkfifjmcebiobbmfhdgpnclegaedo;https://clients2.google.com/service/update2/crx')
+
 $FirefoxBlockKey = 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block'
 $FirefoxBlock = @(
     '*://*.youtube.com/shorts/*', '*://*.youtube.com/feed/shorts*', '*://*.instagram.com/reels/*',
@@ -373,6 +388,7 @@ function Remove-Lock {
     foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Remove-Reg $k $v[0] } }
     foreach ($v in $ExtraValues) { Remove-Reg $v[0] $v[1] }
     foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $false }
+    foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $ForcedExtensions $false }
     Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $false
     try { Unregister-ScheduledTask -TaskName $WatchTask -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $WatchTask /F | Out-Null }
     # The watcher sees the flag gone and stops by itself within half a minute.
@@ -424,6 +440,7 @@ if ($pick) {
 foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Set-Reg $k $v[0] $v[1] $v[2] } }
 foreach ($v in $ExtraValues) { Set-Reg $v[0] $v[1] $v[2] $v[3] }
 foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $true }
+foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $ForcedExtensions $true }
 Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $true
 Set-HostsBlock $true
 Ensure-Watch
@@ -839,7 +856,7 @@ function Show-Status {
         }
     }
     foreach ($o in @((Join-Path $env:LOCALAPPDATA 'Programs\Opera'), (Join-Path $env:LOCALAPPDATA 'Programs\Opera GX'), (Join-Path $env:ProgramFiles 'Opera'))) {
-        if ($o -and (Test-Path $o)) {
+        if ($o -and ((Test-Path (Join-Path $o 'launcher.exe')) -or (Test-Path (Join-Path $o 'opera.exe')))) {
             Write-Host '  Note: Opera is installed. Its built-in VPN goes around this filter. Uninstall Opera.'
             break
         }
@@ -861,6 +878,7 @@ function Turn-On {
         Write-Host '  This blocks adult sites on this whole computer, for every browser and every'
         Write-Host '  Windows user. It also closes YouTube Shorts, Instagram and Facebook Reels,'
         Write-Host '  TikTok, and YouTube videos about manhwa or gaming (chess is allowed).'
+        Write-Host '  Chrome and Brave get the North extension, fixed in place, and lose incognito.'
         Write-Host '  It puts itself back if changed. To turn it off you have to ask here and then'
         Write-Host ('  wait ' + $WaitDays + ' days.')
         Write-Host ''
@@ -888,7 +906,8 @@ function Turn-On {
     Show-Status
     Write-Host ''
     Write-Host '  Close and reopen your browsers. They will say "managed by your organization";'
-    Write-Host '  that is this lock.'
+    Write-Host '  that is this lock. Chrome and Brave now install the North extension by themselves'
+    Write-Host '  and will not let it be removed; incognito windows are switched off.'
 }
 
 function Ask-Unlock {
