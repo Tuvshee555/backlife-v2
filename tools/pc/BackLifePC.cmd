@@ -54,6 +54,7 @@ $Mode  = Join-Path $Dir 'dns-mode.txt'
 $Orig  = Join-Path $Dir 'dns-before.txt'
 $HostsFail = Join-Path $Dir 'hosts-failed.txt'
 $WatchFile = Join-Path $Dir 'watch.ps1'
+$WatchStamp = Join-Path $Dir 'watch-task.txt'
 $Task  = 'BackLife Guard'
 $WatchTask = 'BackLife Watch'
 $WaitDays = 7
@@ -109,7 +110,7 @@ $FirefoxBlockKey = 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block'
 $FirefoxBlock = @(
     '*://*.youtube.com/shorts/*', '*://*.youtube.com/feed/shorts*', '*://*.instagram.com/reels/*',
     '*://*.instagram.com/reel/*', '*://*.facebook.com/reel/*', '*://*.facebook.com/reels/*',
-    '*://*.facebook.com/watch/*', '*://fb.watch/*', '*://*.tiktok.com/*'
+    '*://*.facebook.com/watch*', '*://*.youtube.com/hashtag/shorts*', '*://fb.watch/*', '*://*.tiktok.com/*'
 )
 
 function Log([string]$m) {
@@ -237,20 +238,21 @@ function Remove-Reg([string]$path, [string]$name) {
 function Set-ListPolicy([string]$key, $mine, [bool]$on) {
     try {
         $have = @()
+        $names = @()
         if (Test-Path $key) {
             $props = Get-ItemProperty -Path $key
-            $i = 1
-            while ($true) {
-                $v = $props."$i"
-                if ($null -eq $v) { break }
-                $have += "$v"
-                $i++
+            if ($props) {
+                # Every value with a number for a name, in order, whether or not there are gaps.
+                $names = @($props.PSObject.Properties | Where-Object { $_.Name -match '^\d+$' } | Sort-Object { [int]$_.Name } | ForEach-Object { $_.Name })
+                foreach ($n in $names) { $have += "$($props.$n)" }
             }
         }
         $want = @($have | Where-Object { $mine -notcontains $_ })
         if ($on) { $want += @($mine) }
-        if (Same $have $want) { return }
-        if (Test-Path $key) { foreach ($n in 1..($have.Count + 1)) { Remove-ItemProperty -Path $key -Name "$n" -ErrorAction SilentlyContinue } }
+        $tidy = $true
+        for ($i = 0; $i -lt $names.Count; $i++) { if ($names[$i] -ne "$($i + 1)") { $tidy = $false } }
+        if ($tidy -and (Same $have $want)) { return }
+        foreach ($n in $names) { Remove-ItemProperty -Path $key -Name $n -ErrorAction SilentlyContinue }
         if ($want.Count -gt 0) {
             if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
             $i = 1
@@ -269,12 +271,22 @@ function Set-ListPolicy([string]$key, $mine, [bool]$on) {
 # (a second copy is refused while one is running, so that only restarts it if it was stopped).
 function Ensure-Watch {
     if (-not (Test-Path $WatchFile)) { return }
+    # conhost --headless: no console window flashes up at sign-in.
+    $arg = '--headless powershell.exe -Sta -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $WatchFile + '"'
     $t = $null
     try { $t = Get-ScheduledTask -TaskName $WatchTask -ErrorAction Stop } catch { }
-    if ($t) { return }
+    if ($t) {
+        # There already: leave it, unless it was switched off or is an older version's. What
+        # this version registers is noted in a file; Windows may hand the task's own text
+        # back in a different spelling, and a mismatch must not mean re-adding it every time.
+        $current = $false
+        try { $current = (Test-Path $WatchStamp) -and ("$(Get-Content -Path $WatchStamp | Select-Object -First 1)" -eq $arg) } catch { }
+        if ($current) {
+            if ("$($t.State)" -eq 'Disabled') { try { Enable-ScheduledTask -TaskName $WatchTask -ErrorAction Stop | Out-Null; Log 'watcher task switched back on' } catch { } }
+            return
+        }
+    }
     try {
-        # conhost --headless: no console window flashes up at sign-in.
-        $arg = '--headless powershell.exe -Sta -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $WatchFile + '"'
         $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $arg
         $logon = New-ScheduledTaskTrigger -AtLogOn
         $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 3)
@@ -282,6 +294,7 @@ function Ensure-Watch {
         # S-1-5-32-545 is the Users group under any Windows language.
         $who = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         Register-ScheduledTask -TaskName $WatchTask -Action $action -Trigger @($logon, $every) -Settings $settings -Principal $who -Force -ErrorAction Stop | Out-Null
+        Set-Content -Path $WatchStamp -Value $arg -Encoding ASCII
         Log 'watcher task added'
     } catch {
         if (-not (Test-Path (Join-Path $Dir 'watch-failed.txt'))) {
@@ -363,7 +376,7 @@ function Remove-Lock {
     Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $false
     try { Unregister-ScheduledTask -TaskName $WatchTask -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $WatchTask /F | Out-Null }
     # The watcher sees the flag gone and stops by itself within half a minute.
-    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, $WatchStamp, (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
     try { Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $Task /F | Out-Null }
     Log 'unlock: done'
 }
@@ -436,8 +449,8 @@ $Log = Join-Path $LogDir 'watch.log'
 $Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'firefox', 'chromium', 'librewolf', 'waterfox', 'zen', 'thorium', 'arc', 'yandex', 'browser')
 
 # The same word lists as the phone app (app/.../blocker/Topics.kt). Keep the two alike.
-$Manhwa = '\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b'
-$Gaming = '\b(cs ?go|cs:go|cs ?2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|warzone|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|among us|gameplay|gaming|gamer|gamers|walkthrough|playthrough|let''?s play|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b'
+$Manhwa = '\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(?<![''\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b'
+$Gaming = '\b(cs ?go|cs:go|cs2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|gameplay|gaming|gamer|gamers|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b'
 $Chess = '\b(chess|lichess|checkmate|grandmaster|gothamchess|magnus|hikaru)\b'
 
 function Log([string]$m) {
@@ -542,7 +555,7 @@ function Find-Bar($window) {
         if (($type -eq $TypeEdit) -or ($type -eq $TypeCombo)) {
             $id = "$($e.Current.AutomationId)"
             $name = "$($e.Current.Name)"
-            if (($type -eq $TypeEdit) -and (($id -eq 'urlbar-input') -or ($name -match 'address|enter address|URL'))) { return $e }
+            if (($id -eq 'urlbar-input') -or ($name -match 'address|enter address|URL')) { return $e }
             if (($type -eq $TypeEdit) -and (-not $firstEdit)) { $firstEdit = $e }
         }
         $c = $null
@@ -572,6 +585,7 @@ function Get-ProcName([uint32]$id) {
 }
 
 $bars = @{}     # window handle -> its address bar
+$lastRead = @{} # window handle -> the last address read while it was not being typed in
 $retryAt = @{}  # window handle -> when to look for the bar again after not finding one
 $said = @{}     # things logged once
 
@@ -600,7 +614,7 @@ function Step {
             if (-not $said.ContainsKey("bar:$proc")) { $said["bar:$proc"] = 1; Log ("$proc" + ': address bar found ("' + $bar.Current.Name + '")') }
         } else {
             if ($retryAt.Count -gt 200) { $retryAt.Clear() }
-            $retryAt[$key] = $now.AddSeconds(15)
+            $retryAt[$key] = $now.AddSeconds(60)
             if (-not $said.ContainsKey("nobar:$proc")) { $said["nobar:$proc"] = 1; Log ("$proc" + ': address bar NOT found; going by window titles only') }
         }
     }
@@ -614,8 +628,16 @@ function Step {
             $url = $null
         }
     }
-    # While the address is being typed it is half a word, not where the tab is.
-    $verdict = Get-Verdict $(if ($typing) { '' } else { $url }) $title
+    # While the address is being typed it is half a word, not where the tab is. The tab is
+    # still where it was, as long as its title has not changed: go by the address last read.
+    if ($typing) {
+        $was = $lastRead[$key]
+        $url = $(if ($was -and ($was.Title -eq $title)) { $was.Url } else { '' })
+    } elseif ($url) {
+        if ($lastRead.Count -gt 50) { $lastRead.Clear() }
+        $lastRead[$key] = @{ Url = $url; Title = $title }
+    }
+    $verdict = Get-Verdict $url $title
     return @{ Proc = $proc; Browser = $true; Title = $title; Url = $url; Typing = $typing; Bar = $barName; Verdict = $verdict; Handle = $h }
 }
 
@@ -637,13 +659,22 @@ if ($Probe) {
 Log 'watcher started'
 $lastClose = [DateTime]::MinValue
 $tick = 0
+$seenBefore = ''
 while ($true) {
     Start-Sleep -Milliseconds 1000
     $tick++
     if (($tick % 20) -eq 0) { if (-not (Test-Path $Flag)) { Log 'lock is off: watcher stops'; break } }
+    if (($tick % 60) -eq 0) { $procNames.Clear() } # process numbers get reused by other programs
     try {
         $s = Step
-        if ($s -and $s.Browser -and $s.Verdict -and (((Get-Date) - $lastClose).TotalMilliseconds -gt 1500)) {
+        # The same finding twice in a row, a second apart. Once is not enough: for a moment
+        # after an address is entered, the bar shows the new page and the title the old one.
+        $seenNow = ''
+        if ($s -and $s.Browser -and $s.Verdict) { $seenNow = "$($s.Handle)|$($s.Verdict)|$($s.Url)|$($s.Title)" }
+        $twice = ($seenNow -ne '') -and ($seenNow -eq $seenBefore)
+        $seenBefore = $seenNow
+        if ($twice -and (((Get-Date) - $lastClose).TotalMilliseconds -gt 1500)) {
+            $seenBefore = ''
             # Only if that same window is still the one in front: the keys go to whatever is.
             if ([BL.Win]::GetForegroundWindow() -eq $s.Handle) {
                 [System.Windows.Forms.SendKeys]::SendWait('^w')

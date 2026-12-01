@@ -30,5 +30,8 @@ class TopicsTest {
         "", "Linear regression explained", "Calculus 1 full course", "How to cook rice", "FIFA World Cup final highlights",
         "The Game Theory of everything", "Game of Thrones recap", "Database management lecture 4", "Managing your time",
         "Delta airlines review", "Costco haul", "frank ocean live", "a rank outsider wins the race", "csgodfather",
+        "Let's play piano: beginner lesson", "Are aliens among us?", "Code walkthrough of my compiler", "House walkthrough tour",
+        "Ronaldo's ranked goals", "Pakistan's rank in the table", "CS 2 lecture: data structures", "Guitar playthrough",
+        "Warzone report from the front line",
     )
 }
