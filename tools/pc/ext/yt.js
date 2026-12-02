@@ -37,7 +37,7 @@
   });
 
   function ban(topic) {
-    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone. Chess is fine.', YOU, 'Back to You');
+    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone.', YOU, 'Back to You');
   }
 
   // The video being played, by what the player knows about it (see yt-main.js).
@@ -47,8 +47,8 @@
     if (!v || !current || v.id !== current || judged === v.id || BL.blocked()) return;
     var text = [v.title, v.author, (v.keywords || []).join(' | ')].join(' | ');
     var topic = BL.banned(text);
-    // YouTube's own "Gaming" category counts too, unless it is chess, which is filed there.
-    if (!topic && v.category === 'Gaming' && !BL.isChess(text)) topic = 'gaming';
+    // YouTube's own "Gaming" category counts too, whatever the title says.
+    if (!topic && v.category === 'Gaming') topic = 'gaming';
     if (topic) ban(topic); else judged = v.id;
   });
 

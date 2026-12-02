@@ -29,16 +29,24 @@
   }
   watchHead();
 
-  // ---- topics: the same word lists as Topics.kt on the phone. Keep them alike.
-  var MANHWA = /\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(?<!['\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b/;
-  var GAMING = /\b(cs ?go|cs:go|cs2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|gameplay|gaming|gamer|gamers|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b/;
-  var CHESS = /\b(chess|lichess|checkmate|grandmaster|gothamchess|magnus|hikaru)\b/;
-  BL.isChess = function (text) { return CHESS.test(String(text || '').toLowerCase()); };
-  // "manhwa", "gaming" or null
+  // ---- topics: the same word lists as Topics.kt on the phone, written by tools/topics.py
+  // >>> lists (written by tools/topics.py; do not edit here)
+  var MANHWA = /\b(manhwas?|manhuas?|mangas?|webtoons?|donghua|isekai|murim|webnovel|web novel|light novel|regressor|reincarnated|max[- ]level|cheat skill|in another world|(?<!['\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics)|solo leveling|omniscient reader|tower of god|lookism|eleceed|nano machine)\b/;
+  var WEAK = /\b(hunters?|dungeons?|guilds?|demons?|monsters?|blacksmiths?|swordsmans?|swordmasters?|mages?|necromancers?|awakeneds?|overpowereds?|strongests?|weakests?|reborns?|betrayeds?|villainesss?|dukes?|emperors?|tyrants?|immortals?|cultivators?|cultivations?|sects?|regresseds?)\b/g;
+  var CHESS = /\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen'?s gambit|king'?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b/;
+  var GAMING = /\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur'?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b/;
+  // <<< lists
+  // "manhwa", "chess", "gaming" or null
   BL.banned = function (text) {
     var t = String(text || '').toLowerCase();
     if (MANHWA.test(t)) return 'manhwa';
-    if (GAMING.test(t) && !CHESS.test(t)) return 'gaming';
+    // Two different give-away words: "the weakest hunter was reborn as a demon".
+    var weak = t.match(WEAK) || [];
+    var kinds = {};
+    for (var i = 0; i < weak.length; i++) kinds[weak[i].replace(/s$/, '')] = 1;
+    if (Object.keys(kinds).length >= 2) return 'manhwa';
+    if (CHESS.test(t)) return 'chess';
+    if (GAMING.test(t)) return 'gaming';
     return null;
   };
 

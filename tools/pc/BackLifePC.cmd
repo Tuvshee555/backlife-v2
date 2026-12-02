@@ -469,10 +469,13 @@ $Log = Join-Path $LogDir 'watch.log'
 
 $Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'firefox', 'chromium', 'librewolf', 'waterfox', 'zen', 'thorium', 'arc', 'yandex', 'browser')
 
-# The same word lists as the phone app (app/.../blocker/Topics.kt). Keep the two alike.
-$Manhwa = '\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(?<![''\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b'
-$Gaming = '\b(cs ?go|cs:go|cs2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|gameplay|gaming|gamer|gamers|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b'
-$Chess = '\b(chess|lichess|checkmate|grandmaster|gothamchess|magnus|hikaru)\b'
+# The same word lists as the phone app and the extension, written by tools/topics.py.
+# >>> lists (written by tools/topics.py; do not edit here)
+$Manhwa = '\b(manhwas?|manhuas?|mangas?|webtoons?|donghua|isekai|murim|webnovel|web novel|light novel|regressor|reincarnated|max[- ]level|cheat skill|in another world|(?<![''\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics)|solo leveling|omniscient reader|tower of god|lookism|eleceed|nano machine)\b'
+$Weak = '\b(hunters?|dungeons?|guilds?|demons?|monsters?|blacksmiths?|swordsmans?|swordmasters?|mages?|necromancers?|awakeneds?|overpowereds?|strongests?|weakests?|reborns?|betrayeds?|villainesss?|dukes?|emperors?|tyrants?|immortals?|cultivators?|cultivations?|sects?|regresseds?)\b'
+$Chess = '\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen''?s gambit|king''?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b'
+$Gaming = '\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur''?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b'
+# <<< lists
 
 function Log([string]$m) {
     try {
@@ -488,7 +491,11 @@ function Log([string]$m) {
 function Get-Topic([string]$text) {
     $t = "$text".ToLowerInvariant()
     if ($t -match $Manhwa) { return 'manhwa' }
-    if (($t -match $Gaming) -and ($t -notmatch $Chess)) { return 'gaming' }
+    # Two different give-away words: "the weakest hunter was reborn as a demon".
+    $kinds = @([regex]::Matches($t, $Weak) | ForEach-Object { $_.Value.TrimEnd('s') } | Select-Object -Unique)
+    if ($kinds.Count -ge 2) { return 'manhwa' }
+    if ($t -match $Chess) { return 'chess' }
+    if ($t -match $Gaming) { return 'gaming' }
     return $null
 }
 
@@ -792,16 +799,24 @@ $ExtFiles['common.js'] = @'
   }
   watchHead();
 
-  // ---- topics: the same word lists as Topics.kt on the phone. Keep them alike.
-  var MANHWA = /\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(?<!['\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b/;
-  var GAMING = /\b(cs ?go|cs:go|cs2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|gameplay|gaming|gamer|gamers|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b/;
-  var CHESS = /\b(chess|lichess|checkmate|grandmaster|gothamchess|magnus|hikaru)\b/;
-  BL.isChess = function (text) { return CHESS.test(String(text || '').toLowerCase()); };
-  // "manhwa", "gaming" or null
+  // ---- topics: the same word lists as Topics.kt on the phone, written by tools/topics.py
+  // >>> lists (written by tools/topics.py; do not edit here)
+  var MANHWA = /\b(manhwas?|manhuas?|mangas?|webtoons?|donghua|isekai|murim|webnovel|web novel|light novel|regressor|reincarnated|max[- ]level|cheat skill|in another world|(?<!['\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics)|solo leveling|omniscient reader|tower of god|lookism|eleceed|nano machine)\b/;
+  var WEAK = /\b(hunters?|dungeons?|guilds?|demons?|monsters?|blacksmiths?|swordsmans?|swordmasters?|mages?|necromancers?|awakeneds?|overpowereds?|strongests?|weakests?|reborns?|betrayeds?|villainesss?|dukes?|emperors?|tyrants?|immortals?|cultivators?|cultivations?|sects?|regresseds?)\b/g;
+  var CHESS = /\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen'?s gambit|king'?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b/;
+  var GAMING = /\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur'?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b/;
+  // <<< lists
+  // "manhwa", "chess", "gaming" or null
   BL.banned = function (text) {
     var t = String(text || '').toLowerCase();
     if (MANHWA.test(t)) return 'manhwa';
-    if (GAMING.test(t) && !CHESS.test(t)) return 'gaming';
+    // Two different give-away words: "the weakest hunter was reborn as a demon".
+    var weak = t.match(WEAK) || [];
+    var kinds = {};
+    for (var i = 0; i < weak.length; i++) kinds[weak[i].replace(/s$/, '')] = 1;
+    if (Object.keys(kinds).length >= 2) return 'manhwa';
+    if (CHESS.test(t)) return 'chess';
+    if (GAMING.test(t)) return 'gaming';
     return null;
   };
 
@@ -1027,7 +1042,7 @@ $ExtFiles['manifest.json'] = @'
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "No feeds, no Shorts, no Reels: YouTube, Instagram and Facebook with the same rules as the BackLife Feed phone app. There are no settings.",
   "content_scripts": [
     {
@@ -1206,7 +1221,7 @@ $ExtFiles['yt.js'] = @'
   });
 
   function ban(topic) {
-    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone. Chess is fine.', YOU, 'Back to You');
+    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone.', YOU, 'Back to You');
   }
 
   // The video being played, by what the player knows about it (see yt-main.js).
@@ -1216,8 +1231,8 @@ $ExtFiles['yt.js'] = @'
     if (!v || !current || v.id !== current || judged === v.id || BL.blocked()) return;
     var text = [v.title, v.author, (v.keywords || []).join(' | ')].join(' | ');
     var topic = BL.banned(text);
-    // YouTube's own "Gaming" category counts too, unless it is chess, which is filed there.
-    if (!topic && v.category === 'Gaming' && !BL.isChess(text)) topic = 'gaming';
+    // YouTube's own "Gaming" category counts too, whatever the title says.
+    if (!topic && v.category === 'Gaming') topic = 'gaming';
     if (topic) ban(topic); else judged = v.id;
   });
 
@@ -1451,7 +1466,7 @@ function Turn-On {
         Write-Host ''
         Write-Host '  This blocks adult sites on this whole computer, for every browser and every'
         Write-Host '  Windows user. It also closes YouTube Shorts, Instagram and Facebook Reels,'
-        Write-Host '  TikTok, and YouTube videos about manhwa or gaming (chess is allowed).'
+        Write-Host '  TikTok, and YouTube videos about manhwa, chess or gaming.'
         Write-Host '  YouTube, Instagram and Facebook get the phone rules through the BackLife browser'
         Write-Host '  extension, which you add to your browser once (shown after this). Incognito goes.'
         Write-Host '  It puts itself back if changed. To turn it off you have to ask here and then'

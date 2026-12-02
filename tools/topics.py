@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""The banned YouTube topics, in one place.
+
+The same word lists are needed in three languages: Kotlin (the phone app), JavaScript (the
+browser extension) and PowerShell (the computer's watcher). Edit the lists here, then run
+
+    python3 tools/topics.py
+
+which rewrites the marked sections of those three files and re-embeds the extension into
+tools/pc/BackLifePC.cmd. Entries are lower-case regular-expression fragments that mean the
+same in Java, JavaScript and .NET; they are matched as whole words.
+
+What gets a video closed, in this order:
+  manhwa  one STRONG word, or two different WEAK words (the recap titles rarely say
+          "manhwa", but "the weakest hunter was reborn as a demon" gives itself away)
+  chess   any CHESS word
+  gaming  any GAMING word
+"""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+MANHWA_STRONG = [
+    "manhwas?", "manhuas?", "mangas?", "webtoons?", "donghua", "isekai", "murim", "webnovel", "web novel",
+    "light novel", "regressor", "reincarnated", "max[- ]level", "cheat skill", "in another world",
+    # "S-rank", "SSS rank", but not the possessive in "Ronaldo's ranked goals"
+    "(?<!['" + chr(92) + "u2019])(sss|ss|s|f)[- ]rank(ed|er)?",  # chr(92) is a backslash: the curly apostrophe, spelled as an escape
+    "(anime|comic|comics) recap", "recap (anime|comic|comics)",
+    "solo leveling", "omniscient reader", "tower of god", "lookism", "eleceed", "nano machine",
+]
+# Two different ones of these in the same title. Each alone is an ordinary word.
+MANHWA_WEAK = [
+    "hunter", "dungeon", "guild", "demon", "monster", "blacksmith", "swordsman", "swordmaster", "mage",
+    "necromancer", "awakened", "overpowered", "strongest", "weakest", "reborn", "betrayed", "villainess",
+    "duke", "emperor", "tyrant", "immortal", "cultivator", "cultivation", "sect", "regressed",
+]
+
+CHESS = [
+    "chess", "lichess", "gothamchess", "chessbrah", "checkmate", "grandmasters?", "carlsen", "hikaru", "levy rozman",
+    "gukesh", "praggnanandhaa", "pragg", "nepomniachtchi", "firouzja", "caruana", "kasparov", "bobby fischer",
+    "stockfish", "sicilian defen[cs]e", "queen'?s gambit", "king'?s indian", "caro[- ]kann", "london system",
+    "en passant", "agadmator", "naroditsky", "anna cramling", "botez", "eric rosen",
+]
+
+GAMING = [
+    # the word itself
+    "gameplay", "gaming", "gamers?", "esports", "e-sports", "speedruns?", "streamers?", "twitch (clips?|streams?|streamers?)",
+    "video games?", "pc games?", "mobile games?", "battle royale", "playstation", "ps[45]", "xbox", "nintendo",
+    # Counter-Strike
+    "cs ?go", "cs:go", "cs2", r"cs 1\.6", "counter[- ]?strike", "standoff 2", "faceit", "hltv", "esea", "matchmaking",
+    "awp", "awper", "wallbang", "no[- ]?scope", "frag ?movie", "crosshair", "global elite", "lineups", "eco round",
+    "pistol round", "1v[2-5]",
+    "s1mple", "zywoo", "m0nesy", "monesy", "ropz", "dev1ce", "b1t", "aleksib", "karrigan", "twistzz", "elige",
+    "stewie2k", "coldzera", "kennys", "olofmeister", "sh1ro", "ax1le", "xantares", "woxic", "hooxi", "dupreeh",
+    "xyp9x", "gla1ve", "mezii", "flamez", "spinx", "torzsi", "xertion", "siuhy", "jimpphat", "brollan", "w0nderful",
+    "zont1x", "magixx", "donk", "techno4k", "senzu", "mzinho",
+    "natus vincere", "navi", "faze clan", "g2 esports", "team vitality", "astralis", "mousesports", "mouz",
+    "team spirit", r"virtus\.?pro", "team liquid", "fnatic", "ninjas in pyjamas", "eternal fire", "mongolz",
+    "cloud9", "furia esports",
+    "esl pro league", "esl one", "iem (katowice|cologne|rio|dallas|chengdu|sydney)", "intel extreme masters",
+    "blast premier", "pgl",
+    # Valorant
+    "valorant", "vct", "tenz", "aspas", "demon1", "derke", "zekken", "f0rsaken", "sinatraa", "kyedae", "shahzam",
+    "paper rex", "100 thieves", "evil geniuses", "karmine corp", "team heretics",
+    # other games
+    "fortnite", "minecraft", "roblox", "gta", "pubg", "free fire", "mobile legends", "mlbb", "dota", "league of legends",
+    "lol esports", "wild rift", "honor of kings", "call of duty", "warzone 2", "cod mobile", "codm", "apex legends",
+    "overwatch", "rainbow six", "rocket league", "genshin", "honkai", "wuthering waves", "zenless", "elden ring",
+    "dark souls", "sekiro", "bloodborne", "god of war", "the last of us", "red dead", "rdr2", "cyberpunk 2077",
+    "witcher 3", "skyrim", "zelda", "pokemon", "tekken", "street fighter", "mortal kombat", "smash bros",
+    "world of warcraft", "hearthstone", "diablo", "starcraft", "age of empires", "cities skylines", "sims 4",
+    "tarkov", "dayz", "battlefield", "destiny 2", "path of exile", "baldur'?s gate", "hogwarts legacy", "palworld",
+    "lethal company", "helldivers", "marvel rivals", "deadlock", "terraria", "stardew", "hollow knight", "fall guys",
+    "ea fc", "ea sports fc", "fc 2[4-9]", "fifa 2[0-9]", "ultimate team", "efootball", "nba 2k[0-9]*",
+    "clash royale", "clash of clans", "brawl stars",
+]
+
+
+def group(words):
+    return r"\b(" + "|".join(words) + r")\b"
+
+
+RX = {"manhwa": group(MANHWA_STRONG), "weak": group(w + "s?" for w in MANHWA_WEAK), "chess": group(CHESS), "gaming": group(GAMING)}
+
+for name, rx in RX.items():
+    re.compile(rx)  # a typo in a fragment should fail here, not on the phone
+    if any(ord(c) > 127 for c in rx):
+        sys.exit(f"{name}: keep the fragments plain ASCII (write other characters as \\uXXXX)")
+
+
+def replace_between(path, start, end, body):
+    full = os.path.join(ROOT, path)
+    s = open(full, newline="").read()
+    crlf = "\r\n" in s
+    s = s.replace("\r\n", "\n")
+    if start not in s or end not in s:
+        sys.exit(f"{path}: marker lines not found")
+    i = s.index(start) + len(start)
+    j = s.index(end)
+    s = s[:i] + "\n" + body.rstrip("\n") + "\n" + s[j:]
+    open(full, "w", newline="").write(s.replace("\n", "\r\n") if crlf else s)
+    print("updated", path)
+
+
+def kotlin(rx):
+    return '"' + rx.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
+
+
+def js(rx):
+    return "/" + rx.replace("/", "\\/") + "/"
+
+
+def ps(rx):
+    return "'" + rx.replace("'", "''") + "'"
+
+
+replace_between("app/src/main/java/com/backlife/feed/blocker/Topics.kt", "    // >>> lists (written by tools/topics.py; do not edit here)", "    // <<< lists", "\n".join([
+    f"    private val MANHWA = Regex({kotlin(RX['manhwa'])})",
+    f"    private val WEAK = Regex({kotlin(RX['weak'])})",
+    f"    private val CHESS = Regex({kotlin(RX['chess'])})",
+    f"    private val GAMING = Regex({kotlin(RX['gaming'])})",
+]))
+replace_between("tools/pc/ext/common.js", "  // >>> lists (written by tools/topics.py; do not edit here)", "  // <<< lists", "\n".join([
+    f"  var MANHWA = {js(RX['manhwa'])};",
+    f"  var WEAK = {js(RX['weak'])[:-1]}/g;",
+    f"  var CHESS = {js(RX['chess'])};",
+    f"  var GAMING = {js(RX['gaming'])};",
+]))
+replace_between("tools/pc/BackLifePC.cmd", "# >>> lists (written by tools/topics.py; do not edit here)", "# <<< lists", "\n".join([
+    f"$Manhwa = {ps(RX['manhwa'])}",
+    f"$Weak = {ps(RX['weak'])}",
+    f"$Chess = {ps(RX['chess'])}",
+    f"$Gaming = {ps(RX['gaming'])}",
+]))
+subprocess.check_call([sys.executable, os.path.join(ROOT, "tools/pc/embed.py")])

@@ -101,10 +101,20 @@ endless reels behind it; Back, which is the system's, still works. Any other ree
 
 ## Banned topics
 
-`blocker/Topics.kt`: YouTube videos and searches about manhwa-style recaps, and gaming of
-any kind except chess, are closed. It goes by words in the video's title and channel name
-(the first two entries of the list under the player) and in the search box. A video that
-names none of the words gets through. The same lists are in the computer script.
+YouTube videos and searches about manhwa-style recaps, chess, and gaming of any kind are
+closed. The word lists are in `tools/topics.py`, which writes them into the phone app
+(`blocker/Topics.kt`), the browser extension and the computer's watcher; the example titles
+in `tools/topics_cases.json` are run against all three.
+
+- **manhwa:** one give-away word (manhwa, webtoon, isekai, "S-rank", "reincarnated"...) or
+  two different words of the genre in one title ("the weakest hunter was reborn as a demon").
+- **chess:** the game, its sites, openings and well-known players.
+- **gaming:** the word itself, game titles, and for Counter-Strike and Valorant the
+  players, teams and tournaments, since those videos rarely name the game.
+
+On the phone it goes by the video's title and channel name (the first two entries of the
+list under the player) and the search box. A video that names none of the words gets
+through. On the computer the extension can also read the video's own tags and category.
 
 ## YouTube extras
 
@@ -183,7 +193,7 @@ over adb from a computer. Screen detection goes by English wording.
   It was tested here in Chromium against the live sites (signed out) and by simulating
   videos with different tags; it was modelled on how the "North" extension works.
 - **Banned topics.** On a page without the extension's mark, the watcher still closes
-  YouTube tabs whose title or search is about manhwa or gaming other than chess. Its log is
+  YouTube tabs whose title or search is about manhwa, chess or gaming. Its log is
   `%LOCALAPPDATA%\BackLife\watch.log`; menu choice 5 shows what it reads from a browser.
 - To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
 
