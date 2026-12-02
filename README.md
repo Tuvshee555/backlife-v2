@@ -154,13 +154,29 @@ over adb from a computer. Screen detection goes by English wording.
   Watch", runs in the signed-in user's session: once a second it reads the title and address
   bar of the browser window in front (through UI Automation, as a screen reader would) and
   closes the tab with Ctrl+W when it is Shorts, Reels or TikTok.
-- **A blocker extension, fixed in place.** Chrome and Brave are told by policy
-  (`ExtensionInstallForcelist`) to install "North. Focus & Distraction Blocker" from the
-  Chrome Web Store, the owner's own choice of extension. A policy-installed extension cannot
-  be removed or switched off. Incognito and guest windows, where extensions do not run, are
-  switched off too. The extension's settings remain its own; the script cannot set them.
-- **Banned topics.** The watcher closes YouTube tabs whose title or search is about manhwa
-  or gaming other than chess, by the same word lists as the phone. Its log is
+- **The BackLife browser extension** (`tools/pc/ext`, Manifest V3, no settings, no
+  permissions beyond the four sites) gives the computer the phone's rules, inside the page:
+  - YouTube: Home, Subscriptions, Shorts, Trending and Liked videos lead to the You page;
+    suggestions beside a video, the end screen and the full-screen grid are hidden;
+    autoplay is kept off; videos about a banned topic are covered and paused, and taken out
+    of search results and lists. Topics are judged by the title, the channel, and the
+    video's own tags and category (read from the player), which catches the recap videos
+    whose titles say nothing.
+  - Instagram: Home, Explore, Reels, stories and Saved lead to Messages. Search,
+    notifications, profiles and messages stay. A reel opened from a chat may be watched.
+  - Facebook: Home, Reels, Video, Marketplace and stories lead to Notifications.
+  - TikTok is covered. All of it is closed from 22:00 to 06:00.
+  The extension travels inside `BackLifePC.cmd` (`python3 tools/pc/embed.py` copies it in),
+  is written to `C:\ProgramData\BackLife\ext`, and is added to each browser by hand once:
+  extensions page, Developer mode, Load unpacked. A browser on a home PC will only *force*
+  an extension that comes from its store, so this one can be removed. What makes that
+  pointless: the extension ends the title of every page it runs on with ` ~`, and the watcher
+  closes any YouTube, Instagram or Facebook page without that mark. Incognito and guest
+  windows, where extensions do not run, are switched off.
+  It was tested here in Chromium against the live sites (signed out) and by simulating
+  videos with different tags; it was modelled on how the "North" extension works.
+- **Banned topics.** On a page without the extension's mark, the watcher still closes
+  YouTube tabs whose title or search is about manhwa or gaming other than chess. Its log is
   `%LOCALAPPDATA%\BackLife\watch.log`; menu choice 5 shows what it reads from a browser.
 - To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
 

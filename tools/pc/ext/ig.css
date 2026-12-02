@@ -1,0 +1,9 @@
+/* BackLife on Instagram: the doors to Home, Explore and Reels are taken off the side bar.
+   Search, Messages, Notifications, Create and Profile stay. */
+a[href="/"],
+a[href^="/explore/"],
+a[href^="/reels/"],
+/* while a refused page is being left */
+html[data-backlife-leaving] body {
+  display: none !important;
+}

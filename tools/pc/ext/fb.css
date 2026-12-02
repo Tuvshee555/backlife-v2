@@ -1,0 +1,22 @@
+/* BackLife on Facebook: the doors to Home, Video, Reels, Marketplace and Gaming come off
+   the top bar and the side list. Friends, Notifications, Messages, search and profiles stay. */
+[role="navigation"] a[aria-label="Home"],
+[role="navigation"] a[aria-label="Video"],
+[role="navigation"] a[aria-label="Watch"],
+[role="navigation"] a[aria-label="Reels"],
+[role="navigation"] a[aria-label="Marketplace"],
+[role="navigation"] a[aria-label="Gaming"],
+[role="banner"] a[aria-label="Home"],
+[role="banner"] a[aria-label="Video"],
+[role="banner"] a[aria-label="Watch"],
+[role="banner"] a[aria-label="Reels"],
+[role="banner"] a[aria-label="Marketplace"],
+[role="banner"] a[aria-label="Gaming"],
+a[href="/watch/"],
+a[href="/reel/"],
+a[href="/marketplace/"],
+a[href^="/gaming/"],
+/* while a refused page is being left */
+html[data-backlife-leaving] body {
+  display: none !important;
+}

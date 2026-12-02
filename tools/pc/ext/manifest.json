@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "BackLife",
+  "version": "1.0.0",
+  "description": "No feeds, no Shorts, no Reels: YouTube, Instagram and Facebook with the same rules as the BackLife Feed phone app. There are no settings.",
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*", "*://*.instagram.com/*", "*://*.facebook.com/*", "*://*.tiktok.com/*"],
+      "js": ["common.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
+      "js": ["common.js", "yt.js"],
+      "css": ["yt.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
+      "js": ["yt-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://www.instagram.com/*", "*://instagram.com/*"],
+      "js": ["common.js", "ig.js"],
+      "css": ["ig.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.facebook.com/*", "*://web.facebook.com/*", "*://m.facebook.com/*", "*://facebook.com/*"],
+      "js": ["common.js", "fb.js"],
+      "css": ["fb.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.tiktok.com/*"],
+      "js": ["common.js", "tt.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

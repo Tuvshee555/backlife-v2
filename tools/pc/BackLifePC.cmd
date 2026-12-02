@@ -23,9 +23,13 @@ exit /b
 #      and a small watcher in your own session ("BackLife Watch") closes the tab when one
 #      is reached by clicking around inside YouTube, Instagram or Facebook. The watcher also
 #      closes YouTube tabs about the banned topics (manhwa, gaming other than chess).
-#   6. Chrome and Brave are made to install the "North" blocker extension and keep it:
-#      it cannot be removed or switched off, and incognito and guest windows, where
-#      extensions do not run, are switched off.
+#   6. The BackLife browser extension (tools/pc/ext, carried inside this file) gives
+#      YouTube, Instagram and Facebook the phone app's rules: no Home feed, no Shorts or
+#      Reels, no suggestions, no Liked videos, banned topics, closed at night. It is written
+#      to C:\ProgramData\BackLife\ext and has to be added to each browser by hand once.
+#      It marks the title of every page it runs on; the watcher closes a page of those
+#      sites that has no mark, so a browser without the extension cannot open them at all.
+#      Incognito and guest windows, where extensions do not run, are switched off.
 #   7. Turning it off: ask here, wait 7 days (counted by internet time), and the guard
 #      removes everything itself.
 #
@@ -36,6 +40,7 @@ $ErrorActionPreference = 'Continue'
 $Dir   = Join-Path $env:ProgramData 'BackLife'
 $Guard = Join-Path $Dir 'guard.ps1'
 $Watch = Join-Path $Dir 'watch.ps1'
+$ExtDir = Join-Path $Dir 'ext'
 $WatchTask = 'BackLife Watch'
 $WatchLog = Join-Path (Join-Path $env:LOCALAPPDATA 'BackLife') 'watch.log'
 $Flag  = Join-Path $Dir 'on.flag'
@@ -115,11 +120,10 @@ $ChromiumBlock = @(
     'instagram.com/reels', 'instagram.com/reel', 'facebook.com/reel', 'facebook.com/reels', 'facebook.com/watch',
     'fb.watch', 'tiktok.com'
 )
-# Extensions the browser must have and will not let anyone remove or switch off: "North.
-# Focus & Distraction Blocker" from the Chrome Web Store, chosen by the owner of this
-# computer. A browser on a home PC accepts this only for extensions from its own store,
-# which this one is for Chrome and Brave. Its settings are still its own: use its lockdown.
-$ForcedExtensions = @('bbfpkfifjmcebiobbmfhdgpnclegaedo;https://clients2.google.com/service/update2/crx')
+# An earlier version made Chrome and Brave keep the "North" extension from the Chrome Web
+# Store. BackLife's own extension does that job now, so the entry is taken out again and
+# North goes back to being an ordinary extension its owner can keep or remove.
+$RetiredExtensions = @('bbfpkfifjmcebiobbmfhdgpnclegaedo;https://clients2.google.com/service/update2/crx')
 
 $FirefoxBlockKey = 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block'
 $FirefoxBlock = @(
@@ -388,7 +392,7 @@ function Remove-Lock {
     foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Remove-Reg $k $v[0] } }
     foreach ($v in $ExtraValues) { Remove-Reg $v[0] $v[1] }
     foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $false }
-    foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $ForcedExtensions $false }
+    foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $RetiredExtensions $false }
     Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $false
     try { Unregister-ScheduledTask -TaskName $WatchTask -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $WatchTask /F | Out-Null }
     # The watcher sees the flag gone and stops by itself within half a minute.
@@ -440,7 +444,7 @@ if ($pick) {
 foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Set-Reg $k $v[0] $v[1] $v[2] } }
 foreach ($v in $ExtraValues) { Set-Reg $v[0] $v[1] $v[2] $v[3] }
 foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $true }
-foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $ForcedExtensions $true }
+foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $RetiredExtensions $false }
 Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $true
 Set-HostsBlock $true
 Ensure-Watch
@@ -488,8 +492,26 @@ function Get-Topic([string]$text) {
     return $null
 }
 
+# The BackLife extension ends the title of every page it runs on with " ~" (common.js).
+# The browser then adds its own name after it: "... - YouTube ~ - Google Chrome".
+function Test-Marked([string]$title) { return ("$title" -match ' ~( [-\u2014] |$)') }
+
+# A real page title, as opposed to the bare address a tab shows while it is still loading.
+function Test-Rendered([string]$title) {
+    $t = "$title".Trim()
+    if (-not $t) { return $false }
+    if ($t -match '^(https?://)?[a-z0-9.-]+\.[a-z]{2,}(/\S*)?( |$)') { return $false }
+    if ($t -match '^(untitled|new tab|loading)') { return $false }
+    return $true
+}
+
 # What is wrong with this tab, or nothing. $url is the address bar's text (with or without
 # https://, possibly empty when it could not be read); $title is the window's title.
+#
+# On YouTube, Instagram and Facebook the extension enforces the rules inside the page, and
+# does it better than closing tabs can. So a page that carries its mark is left to it. A
+# page of those sites without the mark gets the old address rules and is then closed
+# anyway: the extension is not running there.
 function Get-Verdict([string]$url, [string]$title) {
     $u = "$url".Trim().ToLowerInvariant()
     $site = ''
@@ -504,8 +526,10 @@ function Get-Verdict([string]$url, [string]$title) {
     }
     function On([string]$d) { return (($site -eq $d) -or $site.EndsWith('.' + $d)) }
 
+    $marked = Test-Marked $title
     if (On 'tiktok.com') { return 'tiktok' }
     if (On 'youtube.com') {
+        if ($marked) { return $null }
         if ($path -match '^/(shorts|feed/shorts|hashtag/shorts)(/|$)') { return 'shorts' }
         $text = "$title"
         if ($path -like '/results*') {
@@ -515,19 +539,30 @@ function Get-Verdict([string]$url, [string]$title) {
                 }
             }
         }
-        return (Get-Topic $text)
+        $topic = Get-Topic $text
+        if ($topic) { return $topic }
+        if (Test-Rendered $title) { return 'no-extension' }
+        return $null
     }
     if (On 'instagram.com') {
+        if ($marked) { return $null }
         if ($path -match '^/(reels?|[^/]+/reels?)(/|$)') { return 'reels' }
+        if (Test-Rendered $title) { return 'no-extension' }
         return $null
     }
     if (On 'fb.watch') { return 'reels' }
     if (On 'facebook.com') {
+        if ($marked) { return $null }
         if ($path -match '^/(reel|reels|watch)(/|$)') { return 'reels' }
+        if (Test-Rendered $title) { return 'no-extension' }
         return $null
     }
     # The address could not be read: a YouTube tab still names itself in the title.
-    if ((-not $site) -and ("$title".ToLowerInvariant() -match ' - youtube\b')) { return (Get-Topic $title) }
+    if ((-not $site) -and ("$title".ToLowerInvariant() -match ' - youtube\b') -and (-not $marked)) {
+        $topic = Get-Topic $title
+        if ($topic) { return $topic }
+        return 'no-extension'
+    }
     return $null
 }
 
@@ -668,6 +703,7 @@ if ($Probe) {
         Write-Host ('  Window title     : ' + $s.Title)
         Write-Host ('  Address bar      : ' + $(if ($s.Bar) { 'found ("' + $s.Bar + '")' } else { 'NOT FOUND' }))
         Write-Host ('  Address read     : ' + $s.Url)
+        Write-Host ('  BackLife mark    : ' + $(if (Test-Marked $s.Title) { 'yes (the extension is running on this page)' } else { 'no' }))
         Write-Host ('  Would close it   : ' + $(if ($s.Verdict) { 'YES (' + $s.Verdict + ')' } else { 'no' }))
     }
     return
@@ -675,6 +711,8 @@ if ($Probe) {
 
 Log 'watcher started'
 $lastClose = [DateTime]::MinValue
+$lastNotice = [DateTime]::MinValue
+$ExtDir = Join-Path (Join-Path $env:ProgramData 'BackLife') 'ext'
 $tick = 0
 $seenBefore = ''
 while ($true) {
@@ -699,6 +737,17 @@ while ($true) {
                 $where = "$($s.Url)"
                 if ($where.Length -gt 70) { $where = $where.Substring(0, 70) }
                 Log ('closed a tab (' + $s.Verdict + ') ' + $s.Proc + ' ' + $where)
+                # Say why, or a tab that keeps closing looks like a broken browser. Not often.
+                if (($s.Verdict -eq 'no-extension') -and (((Get-Date) - $lastNotice).TotalMinutes -gt 10)) {
+                    $lastNotice = Get-Date
+                    try {
+                        [void][System.Windows.Forms.MessageBox]::Show(
+                            "YouTube, Instagram and Facebook only open in a browser that has the BackLife extension.`n`nIn this browser: open the extensions page (chrome://extensions), switch on Developer mode, click Load unpacked and choose`n`n" + $ExtDir + "`n`nThen open the site again.",
+                            'BackLife', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information,
+                            [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly)
+                    } catch { }
+                    $seenBefore = ''
+                }
             }
         }
     } catch {
@@ -707,6 +756,514 @@ while ($true) {
 }
 try { $mutex.ReleaseMutex() } catch { }
 '@
+
+# ------------------------------------------------------------------ the browser extension
+# >>> extension files (written by tools/pc/embed.py from tools/pc/ext; do not edit here)
+$ExtFiles = [ordered]@{}
+$ExtFiles['common.js'] = @'
+// BackLife: shared by every page this extension runs on.
+//
+// It has no settings and stores nothing. The rules are the phone app's rules
+// (app/src/main/java/com/backlife/feed/blocker): no feeds, no Shorts or Reels, banned
+// topics, closed at night.
+(function () {
+  'use strict';
+  if (window.BL) return; // listed in several manifest entries; run once
+  var BL = (window.BL = {});
+
+  // ---- the mark in the tab's title
+  // The watcher on the computer (tools/pc/BackLifePC.cmd) reads window titles. A page of
+  // these sites whose title lacks this mark is a page this extension is not running on
+  // (removed, switched off, another browser), and the watcher closes it. Keep the two alike.
+  var MARK = ' ~';
+  function mark() {
+    var t = document.title;
+    if (t && t.slice(-MARK.length) !== MARK) document.title = t + MARK;
+  }
+  // Only <head> is watched, where <title> lives: the page itself changes constantly.
+  function watchHead() {
+    mark();
+    var head = document.head;
+    if (!head) return setTimeout(watchHead, 30);
+    try {
+      new MutationObserver(mark).observe(head, { childList: true, subtree: true, characterData: true });
+    } catch (e) {}
+    setInterval(mark, 700); // in case the title is replaced in a way the observer misses
+  }
+  watchHead();
+
+  // ---- topics: the same word lists as Topics.kt on the phone. Keep them alike.
+  var MANHWA = /\b(manhwa|manhwas|manhua|manhuas|manga|mangas|webtoon|webtoons|donghua|isekai|murim|webnovel|regressor|web novel|light novel|reincarnated|max[- ]level|(?<!['\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics))\b/;
+  var GAMING = /\b(cs ?go|cs:go|cs2|counter[- ]?strike|valorant|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|call of duty|apex legends|overwatch|genshin|honkai|elden ring|ea fc|efootball|clash royale|clash of clans|brawl stars|gameplay|gaming|gamer|gamers|speedrun|speedruns|esports|e-sports|faceit|playstation|ps5|xbox|nintendo|video games?|pc games?|mobile games?)\b/;
+  var CHESS = /\b(chess|lichess|checkmate|grandmaster|gothamchess|magnus|hikaru)\b/;
+  BL.isChess = function (text) { return CHESS.test(String(text || '').toLowerCase()); };
+  // "manhwa", "gaming" or null
+  BL.banned = function (text) {
+    var t = String(text || '').toLowerCase();
+    if (MANHWA.test(t)) return 'manhwa';
+    if (GAMING.test(t) && !CHESS.test(t)) return 'gaming';
+    return null;
+  };
+
+  // ---- night: 22:00 to 06:00, as on the phone (NightBlock.kt)
+  BL.isNight = function () {
+    var h = new Date().getHours();
+    return h >= 22 || h < 6;
+  };
+
+  // ---- a full-page cover, for a page that must not be seen
+  var cover = null;
+  var pauser = 0;
+  function el(tag, css, text) {
+    var e = document.createElement(tag);
+    e.style.cssText = css;
+    if (text) e.textContent = text;
+    return e;
+  }
+  BL.block = function (title, line, href, linkText) {
+    BL.unblock();
+    cover = el('div', 'position:fixed;inset:0;z-index:2147483647;background:#0f0f0f;color:#f1f1f1;display:flex;' +
+      'flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;' +
+      'font:16px/1.5 system-ui,"Segoe UI",Roboto,Arial,sans-serif');
+    cover.id = 'backlife-cover';
+    cover.appendChild(el('div', 'font-size:22px;font-weight:600;margin-bottom:8px', title));
+    if (line) cover.appendChild(el('div', 'color:#aaa;max-width:420px', line));
+    if (href) {
+      var a = el('a', 'margin-top:22px;color:#f1f1f1;background:#272727;border-radius:18px;padding:9px 20px;text-decoration:none', linkText || 'Back');
+      a.href = href;
+      cover.appendChild(a);
+    }
+    document.documentElement.appendChild(cover);
+    // Whatever is playing underneath stops, and stays stopped.
+    var stop = function () {
+      var m = document.querySelectorAll('video, audio');
+      for (var i = 0; i < m.length; i++) { try { if (!m[i].paused) m[i].pause(); } catch (e) {} }
+    };
+    stop();
+    pauser = setInterval(stop, 300);
+  };
+  BL.unblock = function () {
+    if (pauser) { clearInterval(pauser); pauser = 0; }
+    if (cover) { try { cover.remove(); } catch (e) {} cover = null; }
+  };
+  BL.blocked = function () { return !!cover; };
+
+  // ---- a short line at the bottom, to say why the page changed
+  BL.toast = function (text) {
+    var show = function () {
+      if (!document.documentElement) return setTimeout(show, 50);
+      var t = el('div', 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483646;' +
+        'background:#272727;color:#f1f1f1;border-radius:18px;padding:9px 18px;font:14px/1.4 system-ui,"Segoe UI",Arial,sans-serif;' +
+        'box-shadow:0 4px 16px rgba(0,0,0,.4);pointer-events:none', text);
+      document.documentElement.appendChild(t);
+      setTimeout(function () { try { t.remove(); } catch (e) {} }, 3500);
+    };
+    show();
+  };
+  // Leave this page for another one, and say why once it has loaded.
+  BL.go = function (path, why) {
+    try { if (why) sessionStorage.setItem('backlife-why', why); } catch (e) {}
+    // Hide what is on screen until the new page takes over.
+    try { document.documentElement.style.setProperty('visibility', 'hidden', 'important'); } catch (e) {}
+    location.replace(path);
+  };
+  try {
+    var why = sessionStorage.getItem('backlife-why');
+    if (why) { sessionStorage.removeItem('backlife-why'); BL.toast(why); }
+  } catch (e) {}
+
+  // ---- the address changes without a page load on all of these sites: keep looking
+  BL.onUrl = function (fn) {
+    var last = null;
+    var prev = '';
+    var look = function () {
+      var now = location.href;
+      if (now === last) return;
+      var before = last === null ? '' : prev;
+      prev = location.pathname;
+      last = now;
+      try { fn(new URL(now), before); } catch (e) {}
+    };
+    look();
+    setInterval(look, 200);
+    window.addEventListener('popstate', function () { setTimeout(look, 0); });
+    return look;
+  };
+
+  // ---- closed at night: call once per site
+  BL.nightGuard = function (siteName) {
+    var on = false;
+    var check = function () {
+      var night = BL.isNight();
+      if (night && !on) { on = true; BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here from 22:00 to 06:00.'); }
+      if (night && on && !BL.blocked()) BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here from 22:00 to 06:00.');
+      if (!night && on) { on = false; BL.unblock(); }
+      return night;
+    };
+    setInterval(check, 5000);
+    return check();
+  };
+})();
+'@
+$ExtFiles['fb.css'] = @'
+/* BackLife on Facebook: the doors to Home, Video, Reels, Marketplace and Gaming come off
+   the top bar and the side list. Friends, Notifications, Messages, search and profiles stay. */
+[role="navigation"] a[aria-label="Home"],
+[role="navigation"] a[aria-label="Video"],
+[role="navigation"] a[aria-label="Watch"],
+[role="navigation"] a[aria-label="Reels"],
+[role="navigation"] a[aria-label="Marketplace"],
+[role="navigation"] a[aria-label="Gaming"],
+[role="banner"] a[aria-label="Home"],
+[role="banner"] a[aria-label="Video"],
+[role="banner"] a[aria-label="Watch"],
+[role="banner"] a[aria-label="Reels"],
+[role="banner"] a[aria-label="Marketplace"],
+[role="banner"] a[aria-label="Gaming"],
+a[href="/watch/"],
+a[href="/reel/"],
+a[href="/marketplace/"],
+a[href^="/gaming/"],
+/* while a refused page is being left */
+html[data-backlife-leaving] body {
+  display: none !important;
+}
+'@
+$ExtFiles['fb.js'] = @'
+// BackLife on Facebook: friends, notifications, messages, search and profiles. No Home
+// feed, no Reels, no Video, no Marketplace, no stories. A reel opened from a message may
+// be watched.
+(function () {
+  'use strict';
+  var BL = window.BL;
+  var SAFE = '/notifications/';
+  if (BL.nightGuard('Facebook')) return;
+
+  function sentReel(id) { try { return sessionStorage.getItem('backlife-reel') === id; } catch (e) { return false; } }
+  function allowReel(id) { try { sessionStorage.setItem('backlife-reel', id); } catch (e) {} }
+
+  function refuse(u, cameFrom) {
+    var p = u.pathname;
+    if (p === '/' || p === '/home.php') return 'Home is off';
+    var m = /^\/reel\/([^/]+)/.exec(p);
+    if (m) {
+      var fromChat = /^\/messages(\/|$)/.test(cameFrom || '');
+      if (!fromChat) {
+        try {
+          var r = new URL(document.referrer);
+          fromChat = /(^|\.)messenger\.com$/.test(r.hostname) || /^\/messages(\/|$)/.test(r.pathname);
+        } catch (e) {}
+      }
+      if (fromChat) allowReel(m[1]);
+      return sentReel(m[1]) ? null : 'Reels are off';
+    }
+    if (/^\/(reel|reels|watch|marketplace|stories|gaming)(\/|$)/.test(p)) return 'That part is off';
+    if (/^\/groups\/feed(\/|$)/.test(p)) return 'That feed is off';
+    return null;
+  }
+
+  BL.onUrl(function (u, cameFrom) {
+    if (BL.isNight()) return;
+    var why = refuse(u, cameFrom);
+    if (!why) return;
+    document.documentElement.setAttribute('data-backlife-leaving', '1');
+    BL.go(SAFE, 'BackLife: ' + why);
+  });
+})();
+'@
+$ExtFiles['ig.css'] = @'
+/* BackLife on Instagram: the doors to Home, Explore and Reels are taken off the side bar.
+   Search, Messages, Notifications, Create and Profile stay. */
+a[href="/"],
+a[href^="/explore/"],
+a[href^="/reels/"],
+/* while a refused page is being left */
+html[data-backlife-leaving] body {
+  display: none !important;
+}
+'@
+$ExtFiles['ig.js'] = @'
+// BackLife on Instagram: messages, search, notifications and profiles. No Home feed, no
+// Explore, no Reels, no stories, no Saved. A reel a friend sent in a chat may be opened.
+(function () {
+  'use strict';
+  var BL = window.BL;
+  var INBOX = '/direct/inbox/';
+  if (BL.nightGuard('Instagram')) return;
+
+  function sentReel(id) { try { return sessionStorage.getItem('backlife-reel') === id; } catch (e) { return false; } }
+  function allowReel(id) { try { sessionStorage.setItem('backlife-reel', id); } catch (e) {} }
+
+  function refuse(u, cameFrom) {
+    var p = u.pathname;
+    if (p === '/') return 'Home is off';
+    if (/^\/explore(\/|$)/.test(p)) return 'Explore is off';
+    if (/^\/stories\//.test(p)) return 'Stories are off';
+    if (/^\/[^/]+\/saved(\/|$)/.test(p)) return 'Saved is off';
+    if (/^\/[^/]+\/reels(\/|$)/.test(p)) return 'Reels are off';
+    var m = /^\/reels?\/([^/]+)/.exec(p);
+    if (m) {
+      // One opened straight from a chat is one a friend sent: that reel, and only it.
+      var fromChat = /^\/direct(\/|$)/.test(cameFrom || '');
+      if (!fromChat) { try { fromChat = /\/direct\//.test(new URL(document.referrer).pathname); } catch (e) {} }
+      if (fromChat && /^\/reel\//.test(p)) allowReel(m[1]);
+      if (sentReel(m[1]) && /^\/reel\//.test(p)) return null;
+      return 'Reels are off';
+    }
+    if (/^\/reels(\/|$)/.test(p)) return 'Reels are off';
+    return null;
+  }
+
+  BL.onUrl(function (u, cameFrom) {
+    if (BL.isNight()) return;
+    var why = refuse(u, cameFrom);
+    if (!why) return;
+    document.documentElement.setAttribute('data-backlife-leaving', '1');
+    BL.go(INBOX, 'BackLife: ' + why);
+  });
+})();
+'@
+$ExtFiles['manifest.json'] = @'
+{
+  "manifest_version": 3,
+  "name": "BackLife",
+  "version": "1.0.0",
+  "description": "No feeds, no Shorts, no Reels: YouTube, Instagram and Facebook with the same rules as the BackLife Feed phone app. There are no settings.",
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*", "*://*.instagram.com/*", "*://*.facebook.com/*", "*://*.tiktok.com/*"],
+      "js": ["common.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
+      "js": ["common.js", "yt.js"],
+      "css": ["yt.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
+      "js": ["yt-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://www.instagram.com/*", "*://instagram.com/*"],
+      "js": ["common.js", "ig.js"],
+      "css": ["ig.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.facebook.com/*", "*://web.facebook.com/*", "*://m.facebook.com/*", "*://facebook.com/*"],
+      "js": ["common.js", "fb.js"],
+      "css": ["fb.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.tiktok.com/*"],
+      "js": ["common.js", "tt.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
+'@
+$ExtFiles['tt.js'] = @'
+// BackLife: TikTok is off altogether.
+(function () {
+  'use strict';
+  window.BL.block('TikTok is off', 'Same as on your phone.');
+  setInterval(function () { if (!window.BL.blocked()) window.BL.block('TikTok is off', 'Same as on your phone.'); }, 1000);
+})();
+'@
+$ExtFiles['yt-main.js'] = @'
+// BackLife on YouTube, the part that runs as the page itself.
+//
+// A video's tags and its category ("Gaming", "Education"...) are known to the player but
+// are not written anywhere on the page. This hands them to yt.js, which decides. A video
+// about a banned topic often does not say so in its title; its tags usually do.
+(function () {
+  'use strict';
+  function send() {
+    try {
+      var p = document.getElementById('movie_player');
+      var r = p && p.getPlayerResponse && p.getPlayerResponse();
+      var vd = r && r.videoDetails;
+      if (!vd || !vd.videoId) return;
+      var mf = r.microformat && r.microformat.playerMicroformatRenderer;
+      document.dispatchEvent(new CustomEvent('backlife-video', {
+        detail: JSON.stringify({
+          id: vd.videoId,
+          title: vd.title || '',
+          author: vd.author || '',
+          keywords: (vd.keywords || []).slice(0, 60),
+          category: (mf && mf.category) || ''
+        })
+      }));
+    } catch (e) {}
+  }
+  setInterval(send, 600);
+  document.addEventListener('yt-navigate-finish', function () { setTimeout(send, 250); });
+})();
+'@
+$ExtFiles['yt.css'] = @'
+/* BackLife on YouTube. Loaded before the page draws, so none of this flashes up first. */
+
+/* Shorts, wherever they are offered */
+ytd-rich-shelf-renderer[is-shorts],
+ytd-reel-shelf-renderer,
+ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
+grid-shelf-view-model:has(ytm-shorts-lockup-view-model),
+ytm-shorts-lockup-view-model,
+ytm-shorts-lockup-view-model-v2,
+ytd-rich-item-renderer:has(a[href^="/shorts"]),
+ytd-video-renderer:has(a[href^="/shorts"]),
+ytd-compact-video-renderer:has(a[href^="/shorts"]),
+yt-lockup-view-model:has(a[href^="/shorts"]),
+ytd-guide-entry-renderer:has(a#endpoint[title="Shorts"]),
+ytd-mini-guide-entry-renderer:has(a[title="Shorts"]),
+ytd-mini-guide-entry-renderer[aria-label="Shorts"],
+yt-chip-cloud-chip-renderer:has(yt-formatted-string[title="Shorts"]),
+yt-tab-shape[tab-title="Shorts"],
+
+/* The Home feed (the page is also left at once; this covers the moment before) */
+ytd-browse[page-subtype="home"] ytd-rich-grid-renderer,
+ytd-browse[page-subtype="home"] ytd-feed-filter-chip-bar-renderer,
+ytd-browse[page-subtype="subscriptions"] ytd-rich-grid-renderer,
+ytd-browse[page-subtype="subscriptions"] ytd-section-list-renderer,
+
+/* Next to and after a video: suggestions, the end screen, the grid in full screen */
+ytd-watch-flexy #secondary ytd-watch-next-secondary-results-renderer,
+ytd-watch-flexy #related,
+ytd-watch-next-secondary-results-renderer,
+.html5-endscreen,
+.ytp-endscreen-content,
+.ytp-ce-element,
+.ytp-fullscreen-grid,
+.ytp-autonav-endscreen-countdown-overlay,
+.ytp-pause-overlay,
+.ytp-suggestion-set,
+
+/* The left rail: Home, Subscriptions and the browse-by-topic entries */
+ytd-guide-entry-renderer:has(a#endpoint[href="/"]),
+ytd-mini-guide-entry-renderer:has(a[href="/"]),
+ytd-guide-entry-renderer:has(a#endpoint[href="/feed/subscriptions"]),
+ytd-mini-guide-entry-renderer:has(a[href="/feed/subscriptions"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/gaming"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/feed/trending"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/feed/storefront"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/channel/UC-9-kyTW8ZkZNDHQJ6FgpwQ"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/channel/UC4R8DWoMoI7CAwX8_LjQHig"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/feed/news_destination"]),
+ytd-guide-entry-renderer:has(a#endpoint[href^="/feed/sports"]),
+
+/* Liked videos: the list, and every door to it */
+ytd-guide-entry-renderer:has(a#endpoint[href*="list=LL"]),
+yt-lockup-view-model:has(a[href*="list=LL"]),
+ytd-rich-item-renderer:has(a[href*="list=LL"]),
+ytd-playlist-renderer:has(a[href*="list=LL"]),
+ytd-compact-playlist-renderer:has(a[href*="list=LL"]),
+ytd-grid-playlist-renderer:has(a[href*="list=LL"]) {
+  display: none !important;
+}
+'@
+$ExtFiles['yt.js'] = @'
+// BackLife on YouTube: only search and You, as on the phone.
+(function () {
+  'use strict';
+  var BL = window.BL;
+  var YOU = '/feed/you';
+  if (BL.nightGuard('YouTube')) return; // nothing else matters until morning; the page reloads then anyway
+
+  // Where an address must not be opened, the reason. Otherwise null.
+  function refuse(u) {
+    var p = u.pathname;
+    if (p === '/' || p === '/index') return 'Home is off';
+    if (/^\/(shorts|hashtag\/shorts|feed\/shorts)(\/|$)/.test(p)) return 'Shorts are off';
+    if (/^\/(feed\/(subscriptions|trending|explore|storefront|news_destination|sports)|gaming)(\/|$)/.test(p)) return 'That feed is off';
+    if (u.searchParams.get('list') === 'LL') return 'Liked videos is off';
+    if (p === '/results') {
+      var topic = BL.banned(u.searchParams.get('search_query') || '');
+      if (topic) return topic + ' is off';
+    }
+    return null;
+  }
+
+  var judged = '';   // the video id the topic check has already passed
+  var current = '';  // the video id in the address now
+  function videoId(u) { return u.pathname === '/watch' ? (u.searchParams.get('v') || '') : ''; }
+
+  BL.onUrl(function (u) {
+    if (BL.isNight()) return;
+    var why = refuse(u);
+    if (why) { BL.go(YOU, 'BackLife: ' + why); return; }
+    BL.unblock(); // a new page: whatever was covered is gone
+    current = videoId(u);
+    judged = '';
+    autoplayTries = 0;
+  });
+  document.addEventListener('yt-navigate-start', function () {
+    try { var why = refuse(new URL(location.href)); if (why) BL.go(YOU, 'BackLife: ' + why); } catch (e) {}
+  });
+
+  function ban(topic) {
+    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone. Chess is fine.', YOU, 'Back to You');
+  }
+
+  // The video being played, by what the player knows about it (see yt-main.js).
+  document.addEventListener('backlife-video', function (ev) {
+    var v;
+    try { v = JSON.parse(ev.detail); } catch (e) { return; }
+    if (!v || !current || v.id !== current || judged === v.id || BL.blocked()) return;
+    var text = [v.title, v.author, (v.keywords || []).join(' | ')].join(' | ');
+    var topic = BL.banned(text);
+    // YouTube's own "Gaming" category counts too, unless it is chess, which is filed there.
+    if (!topic && v.category === 'Gaming' && !BL.isChess(text)) topic = 'gaming';
+    if (topic) ban(topic); else judged = v.id;
+  });
+
+  // The same, by what is written on the page, in case the player says nothing.
+  var autoplayTries = 0;
+  setInterval(function () {
+    if (BL.isNight() || !current) return;
+    if (!BL.blocked()) {
+      var h = document.querySelector('ytd-watch-metadata h1');
+      var c = document.querySelector('ytd-watch-metadata ytd-channel-name');
+      var topic = BL.banned((h ? h.textContent : '') + ' | ' + (c ? c.textContent : ''));
+      if (topic) ban(topic);
+    }
+    // "Autoplay next" is kept off: it is the switch in the player's own bar.
+    var b = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
+    if (b && autoplayTries < 3) { autoplayTries++; try { b.click(); } catch (e) {} }
+  }, 1200);
+
+  // Videos about a banned topic are taken out of every list: search results, a channel's
+  // page, playlists. YouTube reuses these boxes for other videos, so each is looked at
+  // again whenever its text changes.
+  var CARDS = 'ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ' +
+    'ytd-playlist-renderer, ytd-radio-renderer, ytd-playlist-video-renderer, yt-lockup-view-model, ytd-channel-renderer';
+  var seen = new WeakMap();
+  function sweep() {
+    var cards = document.querySelectorAll(CARDS);
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      var text = (card.textContent || '').replace(/\s+/g, ' ').slice(0, 400);
+      if (seen.get(card) === text) continue;
+      seen.set(card, text);
+      if (BL.banned(text)) card.style.setProperty('display', 'none', 'important');
+      else if (card.style.display === 'none') card.style.removeProperty('display');
+    }
+  }
+  var due = 0;
+  function soon() { if (!due) due = setTimeout(function () { due = 0; sweep(); }, 350); }
+  function start() {
+    if (!document.body) return setTimeout(start, 50);
+    new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
+    sweep();
+  }
+  start();
+})();
+'@
+# <<< extension files
 
 # ------------------------------------------------------------------ this window
 
@@ -774,6 +1331,23 @@ function Stop-Watchers {
 function Probe-Watch {
     if (-not (Test-Path $Watch)) { Write-Host '  Turn the lock on first (choice 1).'; return }
     & powershell.exe -Sta -NoProfile -ExecutionPolicy Bypass -File $Watch -Probe
+}
+
+function Show-ExtensionSteps {
+    Write-Host ''
+    Write-Host '  ---- One more step, in each browser you use (and each Chrome profile) ----'
+    Write-Host '   1. Open a new tab and go to:  chrome://extensions'
+    Write-Host '      (Brave: brave://extensions    Edge: edge://extensions)'
+    Write-Host '   2. Switch on "Developer mode" (top right corner).'
+    Write-Host '   3. Click "Load unpacked" and choose this folder:'
+    Write-Host ('        ' + $ExtDir)
+    Write-Host '      If BackLife is already in the list, click its round reload arrow instead.'
+    Write-Host '   4. Open YouTube. You should land on the "You" page, not on Home.'
+    Write-Host ''
+    Write-Host '  Until this is done in a browser, YouTube, Instagram and Facebook close'
+    Write-Host '  themselves there. When Chrome asks at startup about "developer mode'
+    Write-Host '  extensions", close that box with the X; do not click Disable.'
+    try { Set-Clipboard -Value $ExtDir; Write-Host '  (The folder path is copied: paste it into the folder box with Ctrl+V.)' } catch { }
 }
 
 function Run-Guard {
@@ -878,7 +1452,8 @@ function Turn-On {
         Write-Host '  This blocks adult sites on this whole computer, for every browser and every'
         Write-Host '  Windows user. It also closes YouTube Shorts, Instagram and Facebook Reels,'
         Write-Host '  TikTok, and YouTube videos about manhwa or gaming (chess is allowed).'
-        Write-Host '  Chrome and Brave get the North extension, fixed in place, and lose incognito.'
+        Write-Host '  YouTube, Instagram and Facebook get the phone rules through the BackLife browser'
+        Write-Host '  extension, which you add to your browser once (shown after this). Incognito goes.'
         Write-Host '  It puts itself back if changed. To turn it off you have to ask here and then'
         Write-Host ('  wait ' + $WaitDays + ' days.')
         Write-Host ''
@@ -889,6 +1464,8 @@ function Turn-On {
         if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
         Set-Content -Path $Guard -Value $GuardText -Encoding ASCII -ErrorAction Stop
         Set-Content -Path $Watch -Value $WatchText -Encoding ASCII -ErrorAction Stop
+        if (-not (Test-Path $ExtDir)) { New-Item -ItemType Directory -Path $ExtDir -Force | Out-Null }
+        foreach ($name in $ExtFiles.Keys) { Set-Content -Path (Join-Path $ExtDir $name) -Value $ExtFiles[$name] -Encoding ASCII -ErrorAction Stop }
         if (-not $repair) { Set-Content -Path $Flag -Value ((Get-Date).ToString('o')) -Encoding ASCII -ErrorAction Stop }
     } catch {
         Write-Host ('  Could not write to ' + $Dir + ': ' + $_.Exception.Message)
@@ -906,8 +1483,8 @@ function Turn-On {
     Show-Status
     Write-Host ''
     Write-Host '  Close and reopen your browsers. They will say "managed by your organization";'
-    Write-Host '  that is this lock. Chrome and Brave now install the North extension by themselves'
-    Write-Host '  and will not let it be removed; incognito windows are switched off.'
+    Write-Host '  that is this lock. Incognito windows are switched off.'
+    Show-ExtensionSteps
 }
 
 function Ask-Unlock {
@@ -957,6 +1534,7 @@ while ($true) {
     Write-Host ('   3  Ask to unlock (takes ' + $WaitDays + ' days)')
     Write-Host '   4  Cancel the unlock request'
     Write-Host '   5  Test: show what the watcher reads from your browser'
+    Write-Host '   6  How to add the BackLife extension to a browser'
     Write-Host '   0  Close'
     Write-Host ''
     $c = Read-Host '  Type a number and press Enter'
@@ -966,7 +1544,8 @@ while ($true) {
         '3' { Ask-Unlock }
         '4' { Cancel-Unlock }
         '5' { Probe-Watch }
+        '6' { if (Test-Path $ExtDir) { Show-ExtensionSteps } else { Write-Host '  Turn the lock on first (choice 1).' } }
         '0' { return }
-        default { Write-Host '  Type 1, 2, 3, 4, 5 or 0.' }
+        default { Write-Host '  Type 1, 2, 3, 4, 5, 6 or 0.' }
     }
 }
