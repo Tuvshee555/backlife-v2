@@ -700,6 +700,34 @@ function Step {
     return @{ Proc = $proc; Browser = $true; Title = $title; Url = $url; Typing = $typing; Bar = $barName; Verdict = $verdict; Handle = $h }
 }
 
+# Types the extensions page into the address bar of the window in front and presses Enter.
+# Chromium browsers only (they all answer to chrome://extensions). Twice per window at
+# most; if it does not take, the caller closes the tab as before.
+$awayTries = @{}
+function Send-ToExtensions($s) {
+    if (@('chrome', 'msedge', 'brave', 'vivaldi', 'chromium', 'thorium') -notcontains $s.Proc) { return $false }
+    $key = $s.Handle.ToInt64()
+    $tries = 0
+    if ($awayTries.ContainsKey($key)) { $tries = [int]$awayTries[$key] }
+    if ($tries -ge 2) { return $false }
+    if ($awayTries.Count -gt 100) { $awayTries.Clear() }
+    $awayTries[$key] = $tries + 1
+    try {
+        $bar = $bars[$key]
+        if (-not $bar) { return $false }
+        $p = $null
+        if (-not $bar.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { return $false }
+        $p.SetValue('chrome://extensions/')
+        $bar.SetFocus()
+        Start-Sleep -Milliseconds 150
+        if ([BL.Win]::GetForegroundWindow() -ne $s.Handle) { return $false }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 if ($Probe) {
     Write-Host '  Click on your browser window now. Reading it in 6 seconds...'
     Start-Sleep -Seconds 6
@@ -735,21 +763,27 @@ while ($true) {
         if ($s -and $s.Browser -and $s.Verdict) { $seenNow = "$($s.Handle)|$($s.Verdict)|$($s.Url)|$($s.Title)" }
         $twice = ($seenNow -ne '') -and ($seenNow -eq $seenBefore)
         $seenBefore = $seenNow
+        if ($s -and $s.Browser -and (-not $s.Verdict)) { $awayTries.Remove($s.Handle.ToInt64()) } # all is well in that window
         if ($twice -and (((Get-Date) - $lastClose).TotalMilliseconds -gt 1500)) {
             $seenBefore = ''
             # Only if that same window is still the one in front: the keys go to whatever is.
             if ([BL.Win]::GetForegroundWindow() -eq $s.Handle) {
-                [System.Windows.Forms.SendKeys]::SendWait('^w')
+                # A browser profile that only lacks the extension is sent to its extensions
+                # page, where it can be added, instead of having its tab closed: closing the
+                # only tab closes the whole window, which looks like the browser crashing.
+                $sent = $false
+                if ($s.Verdict -eq 'no-extension') { $sent = Send-ToExtensions $s }
+                if (-not $sent) { [System.Windows.Forms.SendKeys]::SendWait('^w') }
                 $lastClose = Get-Date
                 $where = "$($s.Url)"
                 if ($where.Length -gt 70) { $where = $where.Substring(0, 70) }
-                Log ('closed a tab (' + $s.Verdict + ') ' + $s.Proc + ' ' + $where)
+                Log ($(if ($sent) { 'sent a tab to the extensions page (' } else { 'closed a tab (' }) + $s.Verdict + ') ' + $s.Proc + ' ' + $where)
                 # Say why, or a tab that keeps closing looks like a broken browser. Not often.
                 if (($s.Verdict -eq 'no-extension') -and (((Get-Date) - $lastNotice).TotalMinutes -gt 10)) {
                     $lastNotice = Get-Date
                     try {
                         [void][System.Windows.Forms.MessageBox]::Show(
-                            "YouTube, Instagram and Facebook only open in a browser that has the BackLife extension.`n`nIn this browser: open the extensions page (chrome://extensions), switch on Developer mode, click Load unpacked and choose`n`n" + $ExtDir + "`n`nThen open the site again.",
+                            "YouTube, Instagram and Facebook only open where the BackLife extension is added. Each Chrome profile needs it added once.`n`nOn the extensions page (chrome://extensions): switch on Developer mode, click Load unpacked and choose`n`n" + $ExtDir + "`n`nThen open the site again.",
                             'BackLife', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information,
                             [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly)
                     } catch { }
