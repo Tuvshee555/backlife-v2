@@ -1499,6 +1499,8 @@ class BlockerService : AccessibilityService() {
     private var floatScanAt = 0L
     private var floatTicking = false
     private var floatPauses = 0
+    private var floatPip = false
+    private var pipLogged = false
     private var lastPauseAt = 0L
 
     private val floatTick = object : Runnable {
@@ -1516,18 +1518,36 @@ class BlockerService : AccessibilityService() {
     /** A watched app other than the one in [front] showing in a small window. */
     private fun findFloat(front: String?): Pair<String, Rect>? {
         val list = try { windows } catch (_: Throwable) { null } ?: return null
-        val night = NightBlock.isNight()
         for (w in list) {
             try {
                 if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION || w.isActive) continue
-                // Picture-in-picture shows one video and nothing to pick from: fine by day.
-                if (w.isInPictureInPictureMode && !night) continue
                 val r = Rect()
                 w.getBoundsInScreen(r)
                 if (!isSmallRect(r)) continue
-                val p = w.root?.packageName?.toString() ?: continue
-                if (p == front) continue // a pop-up of the app in use, not a floating app
-                if (p == IG || p == YT || p == FB) return p to r
+                // Picture-in-picture counts too. It was let through at first ("one video,
+                // nothing to pick from"), and turned out to be where a video that had been
+                // closed for its topic went on playing, over the home screen.
+                val pip = w.isInPictureInPictureMode
+                var p = w.root?.packageName?.toString()
+                if (p == null && pip) {
+                    // A picture-in-picture window may not let itself be read; go by its name.
+                    val title = w.title?.toString()?.lowercase() ?: ""
+                    p = when {
+                        "youtube" in title -> YT
+                        "instagram" in title -> IG
+                        "facebook" in title -> FB
+                        else -> null
+                    }
+                    if (!pipLogged) {
+                        pipLogged = true
+                        Diag.log("pip window: unreadable, title=\"$title\" [${r.left},${r.top} ${r.right},${r.bottom}]")
+                    }
+                }
+                if (p == null || p == front) continue // (front: a pop-up of the app in use, not a floating app)
+                if (p == IG || p == YT || p == FB) {
+                    floatPip = pip
+                    return p to r
+                }
             } catch (_: Throwable) {
             }
         }
@@ -1554,7 +1574,9 @@ class BlockerService : AccessibilityService() {
             hideFloat()
         } else if (now - floatSince >= FLOAT_MS) {
             showFloat(found.first, found.second)
-            pauseMedia()
+            // A picture-in-picture window has its own play button and never becomes the
+            // window in use, so it is paused for as long as it keeps starting again.
+            pauseMedia(always = floatPip)
         }
         if (!floatTicking) {
             floatTicking = true
@@ -1619,11 +1641,12 @@ class BlockerService : AccessibilityService() {
     }
 
     /** Asks whatever is playing to pause, the way a headset button would. */
-    private fun pauseMedia() {
+    private fun pauseMedia(always: Boolean = false) {
         // Twice at most for one floating window: the pause goes to whatever is playing, and
         // that must not keep stopping someone's music while a silent window sits there.
         val now = SystemClock.uptimeMillis()
-        if (floatPauses >= 2 || now - lastPauseAt < 5_000) return
+        if (!always && floatPauses >= 2) return
+        if (now - lastPauseAt < (if (always) 2_000 else 5_000)) return
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (!am.isMusicActive) return
@@ -2092,6 +2115,11 @@ class BlockerService : AccessibilityService() {
         setCovers(wanted, colorFor(YT, if (night()) 0xFF0F0F0F.toInt() else 0xFFFFFFFF.toInt(), coverRect(you)))
         if (onWatchPage) youtubeAutoplayOff(root)
 
+        // The small player: a video backed out of keeps playing in a corner while the app
+        // shows something else. Nothing checks its topic there, and it is where a video
+        // closed for its topic lived on. It is closed, or failing that paused.
+        if (!onWatchPage && shortsId == null && tabs.size >= 3 && youtubeMiniPlayer(root)) return
+
         // Banned topics, by the words in the video's title and channel, or in the search.
         val topic = if (shortsId == null) youtubeTopic(root, onWatchPage) else null
         if (topic != null) {
@@ -2169,6 +2197,56 @@ class BlockerService : AccessibilityService() {
     private var ytAutoplayAt = 0L
     private var ytAutoplayTries = 0
     private var ytDumpAt = 0L
+    private var ytMiniAt = 0L
+
+    /**
+     * Looks for the small player on a page that has the bottom bar (so not the video page
+     * and not full screen) and closes it. It is known by the player's own play/pause button,
+     * "Pause video" / "Play video"; its close button is the "Close..." button on the same
+     * row. If that is not found, a playing one is paused through its own button.
+     * Returns true when it acted.
+     */
+    private fun youtubeMiniPlayer(root: AccessibilityNodeInfo): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - ytMiniAt < 700) return false
+        ytMiniAt = now
+        fun labelled(word: String): List<AccessibilityNodeInfo> = try {
+            root.findAccessibilityNodeInfosByText(word)?.filter { it.isVisibleToUser && it.text.isNullOrEmpty() } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        fun desc(n: AccessibilityNodeInfo) = n.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        val pause = labelled("Pause video").firstOrNull { desc(it) == "pause video" }
+        val play = if (pause == null) labelled("Play video").firstOrNull { desc(it) == "play video" } else null
+        val button = pause ?: play ?: return false
+        val at = Rect()
+        button.getBoundsInScreen(at)
+        val r = Rect()
+        val close = labelled("Close").firstOrNull { n ->
+            val d = desc(n)
+            n.getBoundsInScreen(r)
+            // on the player's own row, to the right of its play button
+            (d == "close" || d.startsWith("close mini") || d.startsWith("close player") || d.startsWith("dismiss")) &&
+                kotlin.math.abs(r.centerY() - at.centerY()) < at.height() * 2 && r.left >= at.right
+        } ?: labelled("Dismiss").firstOrNull { n ->
+            n.getBoundsInScreen(r)
+            kotlin.math.abs(r.centerY() - at.centerY()) < at.height() * 2 && r.left >= at.right
+        }
+        if (close == null && pause == null) return false // paused and no way found to close it: leave it
+        act(YT, "yt:small-player") {
+            when {
+                close != null && click(close) -> "closed"
+                pause != null && click(pause) -> "paused (no close button found)"
+                else -> {
+                    pressPause()
+                    "asked the player to pause"
+                }
+            }
+        }
+        if (close == null && (dumpCount[YT] ?: 0) < 8) dumpOnce(YT, readScreen(root, 220), 8) // to learn its buttons' names
+        return true
+    }
+
     private var ytTopicAt = 0L
     private var ytTopic: String? = null
 

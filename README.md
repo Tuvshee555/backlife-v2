@@ -108,6 +108,13 @@ names none of the words gets through. The same lists are in the computer script.
 
 ## YouTube extras
 
+- **The small player.** A video backed out of keeps playing in a corner of the app. It is
+  closed whenever it shows on a page with the bottom bar (found by the player's own
+  "Pause video" / "Play video" button; its "Close" button is the one on the same row), or
+  paused if no close button is found. A video closed for its topic used to live on there.
+- **Picture-in-picture** over the home screen is treated like any other small window:
+  covered, and paused for as long as it keeps starting again.
+
 - A finished video fills the player with more videos. When the player's middle button reads
   "Replay", the player is covered; the cover has its own Replay button.
 - Sideways full screen has screens that have not been seen on a device yet (the row that
