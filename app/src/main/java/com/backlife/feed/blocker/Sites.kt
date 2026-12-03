@@ -19,6 +19,24 @@ object Sites {
     private val SCHEME = Regex("^[a-z][a-z0-9+.-]*://")
     private val VERSION = Regex("v\\d+(\\.\\d+)?")
 
+    // Image and video search: pages of pictures, where a filtered search still shows plenty.
+    private val MEDIA_SEARCH = listOf(
+        Regex("(^|\\.)google\\.[a-z.]+/.*[?&](tbm=(isch|vid)|udm=(2|7))(&|#|$)"),
+        Regex("(^|\\.)google\\.[a-z.]+/(imghp|videohp)"),
+        Regex("(^|\\.)bing\\.com/(images|videos)"),
+        Regex("(^|\\.)duckduckgo\\.com/.*[?&]iax?=(images|videos)"),
+        Regex("(^|\\.)yandex\\.[a-z.]+/(images|video)"),
+        Regex("(^|\\.)(images|video)\\.search\\.yahoo\\.com"),
+        Regex("(^|\\.)search\\.brave\\.com/(images|videos)"),
+    )
+
+    /** Is [address] the pictures or videos tab of a search engine? */
+    fun mediaSearch(address: String): Boolean {
+        val a = address.trim().lowercase().replaceFirst(SCHEME, "")
+        if (a.isEmpty() || a.any { it.isWhitespace() }) return false
+        return MEDIA_SEARCH.any { it.containsMatchIn(a) }
+    }
+
     /** [address] is what a browser's address bar shows: with or without https://, maybe only the host. */
     fun blocked(address: String): Boolean {
         var a = address.trim().lowercase()

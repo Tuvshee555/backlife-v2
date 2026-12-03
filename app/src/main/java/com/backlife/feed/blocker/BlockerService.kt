@@ -235,7 +235,7 @@ class BlockerService : AccessibilityService() {
         if (pkg != null) {
             val lock = AdultLock.isOn()
             val watch = when {
-                pkg in AdultLock.BROWSERS -> true
+                pkg in browserApps -> true
                 !lock -> false
                 pkg in bypassApps -> true
                 pkg in homePkgs -> stateChange // only when a dialog opens, not on every swipe
@@ -262,7 +262,8 @@ class BlockerService : AccessibilityService() {
             val set = LinkedHashSet<String>()
             set += listOf(IG, YT, FB, "com.android.systemui")
             set += homePkgs
-            set += AdultLock.BROWSERS
+            browserApps = AdultLock.BROWSERS + AdultLock.SEARCH_APPS + installedBrowsers()
+            set += browserApps
             if (AdultLock.isOn()) {
                 bypassApps = AdultLock.BYPASS_APPS + vpnApps()
                 set += AdultLock.SETTINGS_APPS
@@ -271,9 +272,28 @@ class BlockerService : AccessibilityService() {
             info.packageNames = set.toTypedArray()
             serviceInfo = info
             Diag.log("watching ${set.size} apps" + (bypassApps - AdultLock.BYPASS_APPS).let { if (it.isEmpty()) "" else ", VPN apps closed: ${it.joinToString(",")}" })
+            (browserApps - AdultLock.BROWSERS - AdultLock.SEARCH_APPS).let { if (it.isNotEmpty()) Diag.log("also treated as browsers: ${it.joinToString(",")}") }
         } catch (e: Throwable) {
             Diag.log("could not narrow watched apps: $e")
         }
+    }
+
+    /**
+     * Everything that shows the web: the known browsers and search apps, plus whatever is
+     * installed that offers to open a web link. Watched for the address they show, and
+     * closed altogether at night.
+     */
+    private var browserApps: Set<String> = AdultLock.BROWSERS + AdultLock.SEARCH_APPS
+
+    private fun installedBrowsers(): Set<String> = try {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse("http://www.example.com/")).addCategory(Intent.CATEGORY_BROWSABLE)
+        packageManager.queryIntentActivities(view, PackageManager.MATCH_ALL)
+            .mapNotNull { it.activityInfo?.packageName }
+            .filter { it != packageName && it != IG && it != YT && it != FB && it !in AdultLock.SETTINGS_APPS && it !in homePkgs }
+            .toSet()
+    } catch (e: Throwable) {
+        Diag.log("could not list browsers: $e")
+        emptySet()
     }
 
     /** Apps closed outright while the adult lock is on: the fixed list plus installed VPN apps. */
@@ -289,7 +309,7 @@ class BlockerService : AccessibilityService() {
             .filter { (it.applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
             .map { it.packageName }
             .filter {
-                it != packageName && it != IG && it != YT && it != FB && it !in AdultLock.BROWSERS &&
+                it != packageName && it != IG && it != YT && it != FB && it !in browserApps &&
                     it !in AdultLock.SETTINGS_APPS && it !in homePkgs
             }
             .toSet()
@@ -447,6 +467,11 @@ class BlockerService : AccessibilityService() {
             try {
                 AdultLock.apply(this@BlockerService)
                 AdultLock.healthCheck(this@BlockerService)
+                // A browser installed since the last look is watched like the rest.
+                if (AdultLock.BROWSERS + AdultLock.SEARCH_APPS + installedBrowsers() != browserApps) {
+                    Diag.log("browsers changed")
+                    refreshWatched()
+                }
                 // A VPN app installed since the last look joins the closed apps.
                 if (AdultLock.isOn()) {
                     val now = AdultLock.BYPASS_APPS + vpnApps()
@@ -465,20 +490,29 @@ class BlockerService : AccessibilityService() {
     private fun guard(root: AccessibilityNodeInfo, pkg: String) {
         val lock = AdultLock.isOn()
         when {
+            // Night: no browser and no search app at all. This is the hour the filter gets
+            // tested hardest, and a filtered search still finds something to look at.
+            NightBlock.isNight() && pkg in browserApps -> act(pkg, "night:browser-app") {
+                toastOnce("Browsers are closed until ${NightBlock.ENDS}")
+                if (performGlobalAction(GLOBAL_ACTION_HOME)) "closed $pkg" else "home failed"
+            }
             lock && pkg in bypassApps -> act(pkg, "adult:bypass-app") {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 toastOnce("Blocked while the adult lock is on")
                 "closed $pkg"
             }
-            pkg in AdultLock.BROWSERS -> {
+            pkg in browserApps -> {
                 val shown = browserAddress(root, pkg) ?: return
                 val site = Sites.blocked(shown)
-                if (site || lock && AdultLock.isExplicit(shown)) {
-                    act(pkg, if (site) "site:browser" else "adult:browser") {
+                // Picture and video search: a filtered search still fills these with thumbnails.
+                val media = lock && !site && Sites.mediaSearch(shown)
+                if (site || media || lock && AdultLock.isExplicit(shown)) {
+                    act(pkg, if (site) "site:browser" else if (media) "adult:media-search" else "adult:browser") {
                         performGlobalAction(GLOBAL_ACTION_BACK)
                         handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
                         toastOnce(
                             when {
+                                media -> "Image and video search are off"
                                 !site -> "Blocked"
                                 NightBlock.isNight() -> "Closed until ${NightBlock.ENDS}"
                                 else -> "BackLife: not in a browser. Use the app."

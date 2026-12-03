@@ -208,6 +208,9 @@ object AdultLock {
         "livejasmin", "rule34", "nhentai", "hanime.", "hentai", "e621.", "motherless.", "tnaflix", "beeg.com",
         "thumbzilla", "erome.", "fapello", "coomer.", "nsfw", "blowjob", "handjob", "cumshot", "creampie",
         "gangbang", "deepthroat", "camgirl", "masturbat", "sexvid", "sextube", "sexcam",
+        "doujin", "ahegao", "futanari", "oppai", "gelbooru", "danbooru", "sankaku", "literotica", "camwhores",
+        "bukkake", "titjob", "upskirt", "cameltoe", "stepmom", "stepsis", "stepsister", "stepdaughter", "uncensored",
+        "softcore", "stripper", "striptease", "18+", "18%2b", "r-18", "playboy",
     )
 
     /**
@@ -218,7 +221,8 @@ object AdultLock {
     private val WORDS = setOf(
         "sex", "sexy", "sexo", "xxx", "nude", "nudes", "nudity", "naked", "boobs", "tits", "pussy", "milf", "anal",
         "fuck", "fucking", "fap", "orgasm", "erotic", "erotica", "fetish", "bdsm", "slut", "whore", "horny",
-        "ecchi", "lewd", "topless", "threesome",
+        "ecchi", "lewd", "topless", "threesome", "jav", "r18", "smut", "incest", "loli", "shota", "harem", "succubus",
+        "escort", "escorts", "busty", "booty", "thicc", "onlyfan", "xxxx", "sexual",
     )
 
     private val SPLIT = Regex("[^a-z0-9]+")
@@ -235,6 +239,15 @@ object AdultLock {
         "org.mozilla.focus", "com.microsoft.emmx", "com.opera.browser", "com.opera.mini.native", "com.brave.browser",
         "com.duckduckgo.mobile.android", "com.sec.android.app.sbrowser", "com.vivaldi.browser", "com.kiwibrowser.browser",
         "com.UCMobile.intl", "com.yandex.browser",
+    )
+
+    /**
+     * Search apps that are not browsers but show the web all the same: watched like browsers,
+     * and closed with them at night.
+     */
+    val SEARCH_APPS = setOf(
+        "com.google.android.googlequicksearchbox", "com.google.android.apps.searchlite", "com.microsoft.bing",
+        "com.yandex.searchapp", "ru.yandex.searchplugin", "com.yandex.browser.lite", "com.mi.android.globalminusscreen",
     )
 
     /** Apps that exist to get around filters; closed outright while the lock is on. */

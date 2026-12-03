@@ -75,6 +75,10 @@ report (layout and decisions, on-screen text masked) for fixing them.
   sent to the home screen when opened and this app's own tabs show "Closed for the night".
   While the adult lock is on, the date/time settings screen is guarded, since the hours go by
   the phone's clock.
+- **Browsers and search apps at night:** every app that shows the web (the known browsers,
+  the Google app and other search apps, and anything installed that offers to open a web
+  link) is sent to the home screen from 22:00 to 06:00. Added after the filter was got
+  around at night by searching for titles by name: a filtered search still finds something.
 - **Small windows:** a watched app in a floating window or split screen reports its contents
   at full size and merely shifted, so covers land in the wrong place. No covers are drawn
   there; any screen that would need one (a tab bar, a video page) is sent Back until the app
@@ -139,6 +143,8 @@ Turned on from the Blocker tab (needs the same `WRITE_SECURE_SETTINGS` grant as 
   Adult sites don't resolve in any browser or app; Google and Bing run with safe search.
   The setting is written back the moment it is changed.
 - **Browsers:** the address bar is read, and pages or searches with explicit terms are closed.
+  Image and video search (Google, Bing, DuckDuckGo, Yandex, Yahoo, Brave) are closed too:
+  those tabs fill with thumbnails even when the sites themselves are filtered.
 - **Lock:** while on, the screens that could remove it (this app's info page, its uninstall
   dialog, the Private DNS setting, its accessibility switch) are closed when opened. It comes
   off only after asking in the Blocker tab and waiting 7 days, checked against internet time.

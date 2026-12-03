@@ -33,6 +33,20 @@ class SitesTest {
         "facebook.com/reel/1?x=/dialog/", "instagram.com/someone/login", "facebook.com/a/b/login",
     )
 
+    @Test fun pictureAndVideoSearch() {
+        listOf(
+            "google.com/search?q=cats&tbm=isch", "https://www.google.com/search?q=cats&udm=2", "google.mn/search?udm=7&q=x",
+            "www.google.com/imghp", "bing.com/images/search?q=x", "www.bing.com/videos/search?q=x",
+            "duckduckgo.com/?q=x&iax=images&ia=images", "yandex.com/images/search?text=x", "yandex.ru/video/search?text=x",
+            "images.search.yahoo.com/search/images?p=x", "search.brave.com/images?q=x",
+        ).forEach { assertEquals(it, true, Sites.mediaSearch(it)) }
+        listOf(
+            "", "google.com/search?q=cats", "google.com/search?q=udm=2+what+is+it", "www.google.com/search?q=x&udm=14",
+            "bing.com/search?q=images", "duckduckgo.com/?q=images", "en.wikipedia.org/wiki/Image", "google images",
+            "maps.google.com/?q=x", "yandex.com/search/?text=x",
+        ).forEach { assertEquals(it, false, Sites.mediaSearch(it)) }
+    }
+
     @Test fun nightHours() {
         assertEquals(true, NightBlock.isNight(LocalTime.of(22, 0)))
         assertEquals(true, NightBlock.isNight(LocalTime.of(23, 59)))
