@@ -801,6 +801,7 @@ try { $mutex.ReleaseMutex() } catch { }
 # ------------------------------------------------------------------ the browser extension
 # >>> extension files (written by tools/pc/embed.py from tools/pc/ext; do not edit here)
 $ExtFiles = [ordered]@{}
+$ExtPictures = [ordered]@{}
 $ExtFiles['common.js'] = @'
 // BackLife: shared by every page this extension runs on.
 //
@@ -1020,6 +1021,9 @@ $ExtFiles['fb.js'] = @'
   });
 })();
 '@
+$ExtPictures['icon128.png'] = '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'
+$ExtPictures['icon16.png'] = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABlElEQVR4nJxTTS8DURQ9781s6KKiZUTUR3yEqAUhFiTiOyz4C0Sixkd/AFuJnyIkCJbYlVBdWNFEo0mnETVNOitNSueZN5GpMY0YJ3mLe94795777nsivlBTU98LgQ4RwI9fwIAs+yDX2awS4zExxVJgmxBswQUYw46aUTaJ3x/opyJu8Q+wIkZECPowQC0yGOzG2NiorVQqncZl5AqqqtoTUL1PpIRUfSfllRCmp6cc1QqFApZDMiKRS4vjWvrzIBUEnJ1foK2901ztHV1YWFyCpmmQ5ZAjsSOBo0+jBV715PgUjYFGx75YTjQ5MY7EY9yK3/J5vBst5HKaewcclRUV8Hq9aG5uQk9P0H2ClKLgJho1L3J2Zsa2V7YFfomyvObg9/d2IdVJ7h1weDwe037mJWN3oDOmGfO0ka0tLQiH163YV+0z3sYEKKU4ODyyeK4Vic5iEEri5FPSnEJ4o5SATyF+/wB5dQOJRMLiudYsXSsFjo1vNQc3YDh5zSjzlnef1DBICQb+8p1R1O9U9TnC408AAAD//3ivOgQAAAAGSURBVAMA0TKJbk8u6zEAAAAASUVORK5CYII='
+$ExtPictures['icon48.png'] = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAE+klEQVR4nNyabUxbVRjH/+dSXltwdLSQUKBCRoDFjQ3d/LAPLi5xMoZLNnRjOKMO56Jm6oBhlkziwhfdpl+MziVG2WIyX3AxMVmCM4svCRohHYECkxBWhmkLjqWjpbzd4zkFul4G7b3dhXb+kqY95zzn5HnO63OeUwEPOBp5YqZEvZEWayAUQ6DpWE5E4piGaLnlJBbg5ngocRKs0JhhqqPAywQkH5GAopMSfDpsH/x4KZFFDUhLy8wXYkgTCNmMaIDSP8QZemBkZOj6wqKYBWmB9XotEYSLTHkzogVCTEQg1VpdyqR7zNUKPjbzRYFyRqMxFySug1XQIhqh1A06uc7pdPbPZwkBxWyqx52PWuU5TDdK4psQ0PH+KWRIN9UTQl5ElEMIspO0KV6P2/UbT/tHgHX/m3hACNTVZ4DBYMhgucu7v6sJ03UVg//0HWQ0Jr6AKGwjLS0NeXm5suXdbje6u3swMzMDNRDitQXA7VafAYJICyDIN6H+WB0OHnwJSpmamkJXlxXXOjrw5RdNsA0OIlw0FMXsq3V2DQgkQ3ZFjQb79j2HcIiNjUVx8Xq8cOB5XL78Iw69Ug1BEBAWczorrp2UlASt9v532ri4ONTWHsX3zd9itX41wkWmMxectr/aMC0Gn9vJumQUFhawbVA6VdeuLUJj43t49fBrCAdVDKg+dBgulyukHB+5sh2lOH78Hd9IzrNt25PYtascly79AKWEOQHDg+9EF7/+Bk+Xlt2zgBvePYH0dCOUsqIGzDM09A9qao4x18bvk0Gn02Hnzh1QSkQM4LS3t6Ol5SdJXmamCUqJmAEci+WaJJ1lyoJSVFnE4eIcGZakExLjoRRVDDh39pOQ2yiHz3mbbdDnUvATeeOGDZLy3p5eKEUVA0oeLZEt+/jmpW+pVmaYUiI6hRbS1dkJpUSVAfEJCVCKKgac/ewcJiYmgsoks32+sKgQ+WvWQK/XLypz+oP3UVb+DLze4G0FoooB3KtUA/PDZubg1eDkyUbZdSJ6DoyO3saVKz9L8rirvWnTY3KbiJwBV6/+gqe2l+L1N46gr69PUlZZuVd2OyvmTo/dGUOXtRudbKexWq2w2x3+sgsXvkJDwwl/2qTgRF5Rd3opeq9LI4Y52dmQS0TXwDw2m02STk1dJfuqGRXngNlslqT5XUEURTlVo8OAoqIiSdrK/CS5RNwAHqmo2l8pybOyxS6XiBtw9O23kJNzd9GOj3vxXXOz7PqzBojUriSwpQYpKSmor69DxZ7dkvzTZz6Ew+EM3QDXGXMGTBNY7mcoSko2wuPxhJRjQVnksnDk+nWPYOvWJ+7xiTo6OtHUdB5y4DrPtunDlGhIxxiL2YTcu3jPtbf9CbXhzmDFs3tlzX92MRKHHRoWXRvwzinMXgMJ/oYM1ArOBsJ7vrSsXP7i9ek64OU/774PiPQjOXV5bKdLwTYXjMnJSZw6dQa791TgxsAN2fUCdZWsXENG1q8sY0uoBniIsKpqPzuAcqAE/52Y9TT3i3q6u+EZD/kUvKAN/D7sGPTruOCRLyuPEmpha0GHaGSRRz7JM6vb7RpN0iWPMwO2Ixqh9IjTaW8JzPrfPXT78Hju/MtG4/PEpIf4lrOFRcRjEBm8zKerH3berGY6jSwmIOP4NSXqM6ZzBSrkErAPQSqWEbZIRynEfpGI/bfsmv5Qf/hYWf9hGfgPAAD//w4Ou48AAAAGSURBVAMAXVOskv1MLXUAAAAASUVORK5CYII='
 $ExtFiles['ig.css'] = @'
 /* BackLife on Instagram: the doors to Home, Explore and Reels are taken off the side bar.
    Search, Messages, Notifications, Create and Profile stay. */
@@ -1076,41 +1080,89 @@ $ExtFiles['manifest.json'] = @'
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.1.0",
-  "description": "No feeds, no Shorts, no Reels: YouTube, Instagram and Facebook with the same rules as the BackLife Feed phone app. There are no settings.",
+  "version": "1.2.0",
+  "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
   "content_scripts": [
     {
-      "matches": ["*://*.youtube.com/*", "*://*.instagram.com/*", "*://*.facebook.com/*", "*://*.tiktok.com/*"],
-      "js": ["common.js"],
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://*.instagram.com/*",
+        "*://*.facebook.com/*",
+        "*://*.tiktok.com/*"
+      ],
+      "js": [
+        "common.js"
+      ],
       "run_at": "document_start"
     },
     {
-      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
-      "js": ["common.js", "yt.js"],
-      "css": ["yt.css"],
+      "matches": [
+        "*://www.youtube.com/*",
+        "*://m.youtube.com/*"
+      ],
+      "js": [
+        "common.js",
+        "yt.js"
+      ],
+      "css": [
+        "yt.css"
+      ],
       "run_at": "document_start"
     },
     {
-      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
-      "js": ["yt-main.js"],
+      "matches": [
+        "*://www.youtube.com/*",
+        "*://m.youtube.com/*"
+      ],
+      "js": [
+        "yt-main.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["*://www.instagram.com/*", "*://instagram.com/*"],
-      "js": ["common.js", "ig.js"],
-      "css": ["ig.css"],
+      "matches": [
+        "*://www.instagram.com/*",
+        "*://instagram.com/*"
+      ],
+      "js": [
+        "common.js",
+        "ig.js"
+      ],
+      "css": [
+        "ig.css"
+      ],
       "run_at": "document_start"
     },
     {
-      "matches": ["*://www.facebook.com/*", "*://web.facebook.com/*", "*://m.facebook.com/*", "*://facebook.com/*"],
-      "js": ["common.js", "fb.js"],
-      "css": ["fb.css"],
+      "matches": [
+        "*://www.facebook.com/*",
+        "*://web.facebook.com/*",
+        "*://m.facebook.com/*",
+        "*://facebook.com/*"
+      ],
+      "js": [
+        "common.js",
+        "fb.js"
+      ],
+      "css": [
+        "fb.css"
+      ],
       "run_at": "document_start"
     },
     {
-      "matches": ["*://*.tiktok.com/*"],
-      "js": ["common.js", "tt.js"],
+      "matches": [
+        "*://*.tiktok.com/*"
+      ],
+      "js": [
+        "common.js",
+        "tt.js"
+      ],
       "run_at": "document_start"
     }
   ]
@@ -1515,6 +1567,7 @@ function Turn-On {
         Set-Content -Path $Watch -Value $WatchText -Encoding ASCII -ErrorAction Stop
         if (-not (Test-Path $ExtDir)) { New-Item -ItemType Directory -Path $ExtDir -Force | Out-Null }
         foreach ($name in $ExtFiles.Keys) { Set-Content -Path (Join-Path $ExtDir $name) -Value $ExtFiles[$name] -Encoding ASCII -ErrorAction Stop }
+        foreach ($name in $ExtPictures.Keys) { [IO.File]::WriteAllBytes((Join-Path $ExtDir $name), [Convert]::FromBase64String($ExtPictures[$name])) }
         if (-not $repair) { Set-Content -Path $Flag -Value ((Get-Date).ToString('o')) -Encoding ASCII -ErrorAction Stop }
     } catch {
         Write-Host ('  Could not write to ' + $Dir + ': ' + $_.Exception.Message)

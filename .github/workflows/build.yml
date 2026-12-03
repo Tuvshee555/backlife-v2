@@ -27,6 +27,9 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk BackLifeFeed.apk
 
+      - name: Zip the browser extension
+        run: cd tools/pc/ext && zip -q -r ../../../BackLife-extension.zip . && cd - && unzip -l BackLife-extension.zip
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -44,3 +47,4 @@ jobs:
           files: |
             BackLifeFeed.apk
             tools/pc/BackLifePC.cmd
+            BackLife-extension.zip
