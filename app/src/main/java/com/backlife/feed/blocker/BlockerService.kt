@@ -367,6 +367,7 @@ class BlockerService : AccessibilityService() {
         }
         val pkg = root?.packageName?.toString()
         if (pkg == IG || pkg == YT || pkg == FB) {
+            shadeMisses = 0
             if (shadeMode) {
                 shadeMode = false
                 Diag.log("shade closed: $pkg is in front again")
@@ -449,14 +450,24 @@ class BlockerService : AccessibilityService() {
         } else {
             // The notification shade or quick settings over a watched app: the app is still on
             // screen beneath it, so it is still checked (see "the notification shade" below).
-            if (pkg == SYSTEM_UI) {
+            if (pkg == SYSTEM_UI && now >= holdOffUntil) {
                 val under = try { appUnderShade() } catch (e: Throwable) { Diag.log("shade lookup failed: $e"); null }
                 if (under != null) {
+                    shadeMisses = 0
                     smallMode = false
                     smallSince = 0L
                     checkUnderShade(under.first, under.second)
                     return
                 }
+                // The lookup can fail for a moment while the shade animates (no windows listed
+                // yet, the app busy). Look again before deciding the app has gone: leaving now
+                // would stop the watchdog, and with it every further look.
+                if ((shadeMode || currentPkg != null) && ++shadeMisses < 3 && !keyguardUp()) {
+                    handler.postDelayed({ scheduleCheck(urgent = true) }, 200)
+                    return
+                }
+            } else {
+                shadeMisses = 0
             }
             if (shadeMode) {
                 shadeMode = false
@@ -1068,7 +1079,7 @@ class BlockerService : AccessibilityService() {
         // A full cover lies over the very tab the colour is read from: the reading would be
         // of the cover itself.
         val fullCoverUp = covers.keys.any { it.endsWith("feed_full") }
-        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling && !fullCoverUp) {
+        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling && !fullCoverUp && !shadeMode) {
             val now = SystemClock.uptimeMillis()
             val fails = (sampleFails[pkg] ?: 0).coerceAtMost(9)
             val wait = if (known != null) 10 * 60_000L else (1_500L shl fails).coerceAtMost(10 * 60_000L)
@@ -1108,7 +1119,7 @@ class BlockerService : AccessibilityService() {
                             ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
                                 .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
                             val best = points.groupingBy { it }.eachCount().maxByOrNull { it.value }
-                            val stillThere = lastSignature == screenThen && currentPkg == pkg && covers.keys.none { it.endsWith("feed_full") }
+                            val stillThere = lastSignature == screenThen && currentPkg == pkg && !shadeMode && covers.keys.none { it.endsWith("feed_full") }
                             // Trust it only if nearly every point agrees and the screen is the
                             // one that was asked about.
                             val color = if (best != null && best.value >= 4 && stillThere) best.key else null
@@ -1175,7 +1186,7 @@ class BlockerService : AccessibilityService() {
                         if (pkg != IG && pkg != YT && pkg != FB) {
                             if (shadeMode && pkg == SYSTEM_UI) scheduleCheck(urgent = true) // the shade is down over an app: keep looking
                             else if (!holdingOptimistic()) leave()
-                        } else if (pkg != currentPkg || ++watchTicks % 4 == 0) {
+                        } else if (shadeMode || pkg != currentPkg || ++watchTicks % 4 == 0) {
                             // The full look at the screen is driven by the app's own events;
                             // this is only a safety net.
                             scheduleCheck()
@@ -1558,6 +1569,7 @@ class BlockerService : AccessibilityService() {
 
     private var shadeMode = false
     private var shadeBlindLogged = false
+    private var shadeMisses = 0
 
     /** Is the phone showing the lock screen, or off? Then there is nothing to look at. */
     private fun keyguardUp(): Boolean = try {
@@ -1592,7 +1604,6 @@ class BlockerService : AccessibilityService() {
         if (!shadeMode) {
             shadeMode = true
             if (covers.isNotEmpty()) clearCovers()
-            liveWanted = emptyMap()
             Diag.log("shade over $pkg: covers down, the app is still checked (readable=${app.isVisibleToUser})")
         }
         currentPkg = pkg
@@ -1604,20 +1615,18 @@ class BlockerService : AccessibilityService() {
             }
             return
         }
-        // Under a fully open shade the whole window may read as hidden, which would blind
-        // the ordinary rules (they ignore what is not visible). Then only the short rules
-        // run: leave the Home page, which needs no visibility, only the selected tab.
-        val blind = !app.isVisibleToUser
-        if (blind && !shadeBlindLogged) {
+        // Only the short rules run under the shade. The ordinary ones go by what is visible,
+        // and under a shade that is half down part of the window reads as visible and part
+        // as hidden (the back arrow at the top, say, but not the tab bar at the bottom): a
+        // page opened on purpose would look like a feed. The short rules ask only the few
+        // things that stay true however much of the window the shade covers.
+        if (!shadeBlindLogged) {
             shadeBlindLogged = true
-            Diag.log("shade over $pkg: the app's window reads as hidden, so the short rules are used")
+            Diag.log("shade over $pkg: readable=${app.isVisibleToUser}; short rules in use")
         }
-        when {
-            !blind && pkg == IG -> checkInstagram(app)
-            !blind && pkg == YT -> checkYouTube(app)
-            !blind -> checkFacebook(app)
-            pkg == IG -> shadeInstagram(app)
-            pkg == YT -> shadeYouTube(app)
+        when (pkg) {
+            IG -> shadeInstagram(app)
+            YT -> shadeYouTube(app)
             else -> shadeFacebook(app)
         }
     }
@@ -1629,14 +1638,25 @@ class BlockerService : AccessibilityService() {
         null
     }
 
+    /** Does the page have a back arrow at the top? Then it was opened on purpose, from some tab. */
+    private fun anyBack(root: AccessibilityNodeInfo): Boolean {
+        if (anyById(root, IG, "action_bar_button_back") != null) return true
+        return try {
+            root.findAccessibilityNodeInfosByText("Back")?.any { it.contentDescription?.toString().equals("Back", ignoreCase = true) } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun shadeInstagram(root: AccessibilityNodeInfo) {
-        val feed = anyById(root, IG, "feed_tab")
-        val clips = anyById(root, IG, "clips_tab")
-        val onFeed = feed != null && selected(feed)
-        val onClips = clips != null && selected(clips)
-        if (onFeed || onClips) {
+        // Not while the heart is passing through Home to the notifications page.
+        if (SystemClock.uptimeMillis() < igHopUntil) return
+        val feed = anyById(root, IG, "feed_tab") ?: return
+        // Home selected and no back arrow: the Home page itself. (Notifications, a profile or a
+        // post opened from it have the arrow and keep Home selected underneath.)
+        if (selected(feed) && !anyBack(root)) {
             val direct = anyById(root, IG, "direct_tab")
-            act(IG, "ig:${if (onFeed) "home" else "clips"}(shade)->messages") { goToInstagramMessages(root, direct) }
+            act(IG, "ig:home(shade)->messages") { goToInstagramMessages(root, direct) }
         }
     }
 
@@ -1656,6 +1676,8 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun shadeYouTube(root: AccessibilityNodeInfo) {
+        // A video page keeps the bottom bar in the tree behind it: leave that one alone.
+        if (anyById(root, YT, "watch_list") != null) return
         val bar = anyById(root, YT, "pivot_bar") ?: return
         val tabs = tabsOf(bar).sortedBy { left(it) }
         if (tabs.size < 3) return
