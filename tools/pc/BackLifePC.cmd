@@ -41,6 +41,12 @@ $Dir   = Join-Path $env:ProgramData 'BackLife'
 $Guard = Join-Path $Dir 'guard.ps1'
 $Watch = Join-Path $Dir 'watch.ps1'
 $ExtDir = Join-Path $Dir 'ext'
+# The Chrome Web Store item id (32 letters, a to p) of the BackLife extension, once it is
+# published. With it, Chrome and Brave install the extension into every profile by
+# themselves and cannot remove it. Leave it empty until then. It is written to
+# store-id.txt, which is what the guard reads.
+$StoreItemId = ''
+$StoreIdFile = Join-Path $Dir 'store-id.txt'
 $WatchTask = 'BackLife Watch'
 $WatchLog = Join-Path (Join-Path $env:LOCALAPPDATA 'BackLife') 'watch.log'
 $Flag  = Join-Path $Dir 'on.flag'
@@ -124,6 +130,21 @@ $ChromiumBlock = @(
 # Store. BackLife's own extension does that job now, so the entry is taken out again and
 # North goes back to being an ordinary extension its owner can keep or remove.
 $RetiredExtensions = @('bbfpkfifjmcebiobbmfhdgpnclegaedo;https://clients2.google.com/service/update2/crx')
+
+# The Chrome Web Store item of the BackLife extension, when there is one (store-id.txt,
+# written by the menu from $StoreItemId). Forced in the browsers that use that store; Edge
+# has its own store and keeps the manual route.
+$StoreExtension = @()
+try {
+    $storeId = "$(Get-Content -Path (Join-Path $Dir 'store-id.txt') -ErrorAction Stop | Select-Object -First 1)".Trim()
+    if ($storeId -match '^[a-p]{32}$') { $StoreExtension = @($storeId + ';https://clients2.google.com/service/update2/crx') }
+} catch { }
+$ForceKeys = @(
+    'HKLM:\SOFTWARE\Policies\Google\Chrome',
+    'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave',
+    'HKLM:\SOFTWARE\Policies\Chromium',
+    'HKLM:\SOFTWARE\Policies\Vivaldi'
+)
 
 $FirefoxBlockKey = 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block'
 $FirefoxBlock = @(
@@ -393,10 +414,11 @@ function Remove-Lock {
     foreach ($v in $ExtraValues) { Remove-Reg $v[0] $v[1] }
     foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $false }
     foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $RetiredExtensions $false }
+    foreach ($k in $ForceKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $StoreExtension $false }
     Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $false
     try { Unregister-ScheduledTask -TaskName $WatchTask -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $WatchTask /F | Out-Null }
     # The watcher sees the flag gone and stops by itself within half a minute.
-    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, $WatchStamp, (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, $WatchStamp, (Join-Path $Dir 'store-id.txt'), (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
     try { Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $Task /F | Out-Null }
     Log 'unlock: done'
 }
@@ -445,6 +467,7 @@ foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Set-Reg $k $v[
 foreach ($v in $ExtraValues) { Set-Reg $v[0] $v[1] $v[2] $v[3] }
 foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $true }
 foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $RetiredExtensions $false }
+foreach ($k in $ForceKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $StoreExtension $true }
 Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $true
 Set-HostsBlock $true
 Ensure-Watch
@@ -1435,6 +1458,15 @@ function Probe-Watch {
 }
 
 function Show-ExtensionSteps {
+    if ($StoreItemId -match '^[a-p]{32}$') {
+        Write-Host ''
+        Write-Host '  ---- The BackLife extension ----'
+        Write-Host '  Chrome and Brave install it into every profile by themselves, a few minutes'
+        Write-Host '  after they are opened, and will not let it be removed. To check, open'
+        Write-Host '  chrome://extensions in a profile: BackLife should be there, "installed by'
+        Write-Host '  your administrator". (If it is not there after 10 minutes, use the steps below.)'
+        Write-Host '  Edge and others still need the steps below.'
+    }
     Write-Host ''
     Write-Host '  ---- One more step, in each browser you use (and each Chrome profile) ----'
     Write-Host '   1. Open a new tab and go to:  chrome://extensions'
@@ -1565,6 +1597,8 @@ function Turn-On {
         if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
         Set-Content -Path $Guard -Value $GuardText -Encoding ASCII -ErrorAction Stop
         Set-Content -Path $Watch -Value $WatchText -Encoding ASCII -ErrorAction Stop
+        if ($StoreItemId -match '^[a-p]{32}$') { Set-Content -Path $StoreIdFile -Value $StoreItemId -Encoding ASCII -ErrorAction Stop }
+        else { Remove-Item -Path $StoreIdFile -Force -ErrorAction SilentlyContinue }
         if (-not (Test-Path $ExtDir)) { New-Item -ItemType Directory -Path $ExtDir -Force | Out-Null }
         foreach ($name in $ExtFiles.Keys) { Set-Content -Path (Join-Path $ExtDir $name) -Value $ExtFiles[$name] -Encoding ASCII -ErrorAction Stop }
         foreach ($name in $ExtPictures.Keys) { [IO.File]::WriteAllBytes((Join-Path $ExtDir $name), [Convert]::FromBase64String($ExtPictures[$name])) }

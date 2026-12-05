@@ -196,6 +196,12 @@ over adb from a computer. Screen detection goes by English wording.
   pointless: the extension ends the title of every page it runs on with ` ~`, and the watcher
   closes any YouTube, Instagram or Facebook page without that mark. Incognito and guest
   windows, where extensions do not run, are switched off.
+  **From the Chrome Web Store.** `tools/pc/store/LISTING.md` is the guide for publishing it
+  (unlisted). Once it is published, its item id goes into `$StoreItemId` at the top of
+  `BackLifePC.cmd`; the script then makes Chrome, Brave, Chromium and Vivaldi install it into
+  every profile by policy (`ExtensionInstallForcelist`, with the Web Store update address),
+  and a policy-installed extension cannot be removed. Edge has its own store and keeps the
+  manual route. The entry comes out again with the 7-day unlock.
   It was tested here in Chromium against the live sites (signed out) and by simulating
   videos with different tags; it was modelled on how the "North" extension works.
 - **Banned topics.** On a page without the extension's mark, the watcher still closes
