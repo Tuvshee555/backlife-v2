@@ -11,10 +11,11 @@ tools/pc/BackLifePC.cmd. Entries are lower-case regular-expression fragments tha
 same in Java, JavaScript and .NET; they are matched as whole words.
 
 What gets a video closed, in this order:
-  manhwa  one STRONG word, or two different WEAK words (the recap titles rarely say
-          "manhwa", but "the weakest hunter was reborn as a demon" gives itself away)
   chess   any CHESS word
   gaming  any GAMING word
+
+(Manhwa and similar was on this list until the owner took it off again; nothing here
+matches it now.)
 """
 import os
 import re
@@ -22,21 +23,6 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-MANHWA_STRONG = [
-    "manhwas?", "manhuas?", "mangas?", "webtoons?", "donghua", "isekai", "murim", "webnovel", "web novel",
-    "light novel", "regressor", "reincarnated", "max[- ]level", "cheat skill", "in another world",
-    # "S-rank", "SSS rank", but not the possessive in "Ronaldo's ranked goals"
-    "(?<!['" + chr(92) + "u2019])(sss|ss|s|f)[- ]rank(ed|er)?",  # chr(92) is a backslash: the curly apostrophe, spelled as an escape
-    "(anime|comic|comics) recap", "recap (anime|comic|comics)",
-    "solo leveling", "omniscient reader", "tower of god", "lookism", "eleceed", "nano machine",
-]
-# Two different ones of these in the same title. Each alone is an ordinary word.
-MANHWA_WEAK = [
-    "hunter", "dungeon", "guild", "demon", "monster", "blacksmith", "swordsman", "swordmaster", "mage",
-    "necromancer", "awakened", "overpowered", "strongest", "weakest", "reborn", "betrayed", "villainess",
-    "duke", "emperor", "tyrant", "immortal", "cultivator", "cultivation", "sect", "regressed",
-]
 
 CHESS = [
     "chess", "lichess", "gothamchess", "chessbrah", "checkmate", "grandmasters?", "carlsen", "hikaru", "levy rozman",
@@ -83,7 +69,7 @@ def group(words):
     return r"\b(" + "|".join(words) + r")\b"
 
 
-RX = {"manhwa": group(MANHWA_STRONG), "weak": group(w + "s?" for w in MANHWA_WEAK), "chess": group(CHESS), "gaming": group(GAMING)}
+RX = {"chess": group(CHESS), "gaming": group(GAMING)}
 
 for name, rx in RX.items():
     re.compile(rx)  # a typo in a fragment should fail here, not on the phone
@@ -118,20 +104,14 @@ def ps(rx):
 
 
 replace_between("app/src/main/java/com/backlife/feed/blocker/Topics.kt", "    // >>> lists (written by tools/topics.py; do not edit here)", "    // <<< lists", "\n".join([
-    f"    private val MANHWA = Regex({kotlin(RX['manhwa'])})",
-    f"    private val WEAK = Regex({kotlin(RX['weak'])})",
     f"    private val CHESS = Regex({kotlin(RX['chess'])})",
     f"    private val GAMING = Regex({kotlin(RX['gaming'])})",
 ]))
 replace_between("tools/pc/ext/common.js", "  // >>> lists (written by tools/topics.py; do not edit here)", "  // <<< lists", "\n".join([
-    f"  var MANHWA = {js(RX['manhwa'])};",
-    f"  var WEAK = {js(RX['weak'])[:-1]}/g;",
     f"  var CHESS = {js(RX['chess'])};",
     f"  var GAMING = {js(RX['gaming'])};",
 ]))
 replace_between("tools/pc/BackLifePC.cmd", "# >>> lists (written by tools/topics.py; do not edit here)", "# <<< lists", "\n".join([
-    f"$Manhwa = {ps(RX['manhwa'])}",
-    f"$Weak = {ps(RX['weak'])}",
     f"$Chess = {ps(RX['chess'])}",
     f"$Gaming = {ps(RX['gaming'])}",
 ]))

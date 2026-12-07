@@ -22,7 +22,7 @@ exit /b
 #   5. Shorts, Reels and TikTok: blocked by browser policy when typed or opened as a link,
 #      and a small watcher in your own session ("BackLife Watch") closes the tab when one
 #      is reached by clicking around inside YouTube, Instagram or Facebook. The watcher also
-#      closes YouTube tabs about the banned topics (manhwa, gaming other than chess).
+#      closes YouTube tabs about the banned topics (chess, gaming).
 #   6. The BackLife browser extension (tools/pc/ext, carried inside this file) gives
 #      YouTube, Instagram and Facebook the phone app's rules: no Home feed, no Shorts or
 #      Reels, no suggestions, no Liked videos, banned topics, closed at night. It is written
@@ -139,6 +139,13 @@ try {
     $storeId = "$(Get-Content -Path (Join-Path $Dir 'store-id.txt') -ErrorAction Stop | Select-Object -First 1)".Trim()
     if ($storeId -match '^[a-p]{32}$') { $StoreExtension = @($storeId + ';https://clients2.google.com/service/update2/crx') }
 } catch { }
+# Sites let past the DNS filter, by the owner's own choice. Only these names, and what is
+# under them, are asked of another resolver (Google's); everything else, the ads and
+# pop-ups such a site loads from other addresses included, still goes through the filter.
+$AllowSites = @('hdtoday.at')
+$AllowResolvers = @('8.8.8.8', '8.8.4.4')
+$AllowComment = 'BackLife exception'
+
 $ForceKeys = @(
     'HKLM:\SOFTWARE\Policies\Google\Chrome',
     'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave',
@@ -379,6 +386,112 @@ function Set-HostsBlock([bool]$on) {
     }
 }
 
+# Does this name resolve to a real address through the computer's own resolver (the filter
+# and the exception rule)? The hosts file is left out of the question.
+function Test-Opens([string]$name) {
+    try {
+        $r = Resolve-DnsName -Name $name -Type A -DnsOnly -NoHostsFile -ErrorAction Stop
+        $ips = @($r | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
+        return (($ips.Count -gt 0) -and ($ips -notcontains '0.0.0.0'))
+    } catch { return $false }
+}
+
+# The exception itself: a name-resolution rule that sends the allowed names, and anything
+# under them, to Google's resolver. One rule per name, all marked with $AllowComment. What
+# was set is noted in allow-rule.txt so that the rules are not rewritten every two minutes.
+function Set-AllowRule([bool]$on) {
+    try {
+        $names = @()
+        foreach ($site in $AllowSites) { $names += $site; $names += ('.' + $site) }
+        $want = (($names | Sort-Object) -join ',') + '|' + ($AllowResolvers -join ',')
+        $stampFile = Join-Path $Dir 'allow-rule.txt'
+        $have = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -eq $AllowComment })
+        if ($on) {
+            $stamp = ''
+            if (Test-Path $stampFile) { $stamp = "$(Get-Content -Path $stampFile | Select-Object -First 1)" }
+            if (($stamp -eq $want) -and ($have.Count -eq $names.Count)) { return }
+        }
+        foreach ($r in $have) { Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction SilentlyContinue }
+        Remove-Item -Path $stampFile -Force -ErrorAction SilentlyContinue
+        if ($on) {
+            foreach ($nm in $names) { Add-DnsClientNrptRule -Namespace $nm -NameServers $AllowResolvers -Comment $AllowComment -ErrorAction Stop | Out-Null }
+            Set-Content -Path $stampFile -Value $want -Encoding ASCII
+            Clear-DnsClientCache
+            Log ('exception rule set for ' + ($AllowSites -join ', '))
+        } elseif ($have.Count -gt 0) {
+            Clear-DnsClientCache
+            Log 'exception rule removed'
+        }
+    } catch { Log ('exception rule could not be set: ' + $_.Exception.Message) }
+}
+
+# If the rule does not take (an edition of Windows without it), the names go into the hosts
+# file instead, with the addresses Google's resolver gives now. They are looked up again on
+# every run, so they stay current. www. is added; other names under the site are not covered.
+function Set-AllowHosts([bool]$on) {
+    try {
+        $file = Get-HostsPath
+        $enc = [Text.Encoding]::Default
+        $old = @()
+        if (Test-Path $file) { $old = @([IO.File]::ReadAllLines($file, $enc)) }
+        $rest = New-Object System.Collections.Generic.List[string]
+        $inside = $false
+        foreach ($line in $old) {
+            if ($line -eq '# BackLife allow start') { $inside = $true; continue }
+            if ($line -eq '# BackLife allow end') { $inside = $false; continue }
+            if (-not $inside) { $rest.Add($line) }
+        }
+        if ($on) {
+            $mine = New-Object System.Collections.Generic.List[string]
+            foreach ($site in $AllowSites) {
+                $ips = @()
+                foreach ($server in $AllowResolvers) {
+                    try {
+                        $r = Resolve-DnsName -Name $site -Type A -Server $server -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop
+                        $ips = @($r | Where-Object { $_.IPAddress -and ($_.IPAddress -ne '0.0.0.0') } | ForEach-Object { $_.IPAddress } | Select-Object -First 2)
+                    } catch { }
+                    if ($ips.Count -gt 0) { break }
+                }
+                foreach ($ip in $ips) { $mine.Add($ip + ' ' + $site); $mine.Add($ip + ' www.' + $site) }
+            }
+            if ($mine.Count -gt 0) {
+                $rest.Add('# BackLife allow start')
+                foreach ($m in $mine) { $rest.Add($m) }
+                $rest.Add('# BackLife allow end')
+            }
+        }
+        if (-not (Same $old $rest)) { [IO.File]::WriteAllLines($file, $rest.ToArray(), $enc) }
+    } catch { }
+}
+
+function Set-Allowed([bool]$on) {
+    $stateFile = Join-Path $Dir 'allow-state.txt'
+    if (-not $on) {
+        Set-AllowRule $false
+        Set-AllowHosts $false
+        Remove-Item -Path $stateFile, (Join-Path $Dir 'allow-rule.txt') -Force -ErrorAction SilentlyContinue
+        return
+    }
+    Set-AllowRule $true
+    $works = $true
+    foreach ($site in $AllowSites) { if (-not (Test-Opens $site)) { $works = $false } }
+    if (-not $works) {
+        # No answer at all from Google's resolver either: there is no network, which says
+        # nothing about the rule. Leave everything as it is until there is.
+        $net = $false
+        try { Resolve-DnsName -Name 'example.com' -Type A -Server $AllowResolvers[0] -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop | Out-Null; $net = $true } catch { }
+        if (-not $net) { return }
+    }
+    Set-AllowHosts (-not $works)
+    $now = $(if ($works) { 'rule' } else { 'hosts' })
+    $was = ''
+    if (Test-Path $stateFile) { $was = "$(Get-Content -Path $stateFile | Select-Object -First 1)".Split('|')[0] }
+    if ($was -ne $now) {
+        Set-Content -Path $stateFile -Value ($now + '|' + ($AllowSites -join ', ')) -Encoding ASCII
+        Log ('exception for ' + ($AllowSites -join ', ') + ' works through: ' + $(if ($works) { 'the name-resolution rule' } else { 'the hosts file (the rule did not take)' }))
+    }
+}
+
 # The time according to the internet, so moving the PC clock does not shorten the wait.
 function Get-NetTime {
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -410,6 +523,7 @@ function Remove-Lock {
     Log 'unlock: removing the lock'
     Reset-Dns
     Set-HostsBlock $false
+    Set-Allowed $false
     foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Remove-Reg $k $v[0] } }
     foreach ($v in $ExtraValues) { Remove-Reg $v[0] $v[1] }
     foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\URLBlocklist') $ChromiumBlock $false }
@@ -470,6 +584,7 @@ foreach ($k in $ChromiumKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist
 foreach ($k in $ForceKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') $StoreExtension $true }
 Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $true
 Set-HostsBlock $true
+Set-Allowed $true
 Ensure-Watch
 '@
 
@@ -494,8 +609,6 @@ $Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'fire
 
 # The same word lists as the phone app and the extension, written by tools/topics.py.
 # >>> lists (written by tools/topics.py; do not edit here)
-$Manhwa = '\b(manhwas?|manhuas?|mangas?|webtoons?|donghua|isekai|murim|webnovel|web novel|light novel|regressor|reincarnated|max[- ]level|cheat skill|in another world|(?<![''\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics)|solo leveling|omniscient reader|tower of god|lookism|eleceed|nano machine)\b'
-$Weak = '\b(hunters?|dungeons?|guilds?|demons?|monsters?|blacksmiths?|swordsmans?|swordmasters?|mages?|necromancers?|awakeneds?|overpowereds?|strongests?|weakests?|reborns?|betrayeds?|villainesss?|dukes?|emperors?|tyrants?|immortals?|cultivators?|cultivations?|sects?|regresseds?)\b'
 $Chess = '\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen''?s gambit|king''?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b'
 $Gaming = '\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur''?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b'
 # <<< lists
@@ -513,10 +626,6 @@ function Log([string]$m) {
 
 function Get-Topic([string]$text) {
     $t = "$text".ToLowerInvariant()
-    if ($t -match $Manhwa) { return 'manhwa' }
-    # Two different give-away words: "the weakest hunter was reborn as a demon".
-    $kinds = @([regex]::Matches($t, $Weak) | ForEach-Object { $_.Value.TrimEnd('s') } | Select-Object -Unique)
-    if ($kinds.Count -ge 2) { return 'manhwa' }
     if ($t -match $Chess) { return 'chess' }
     if ($t -match $Gaming) { return 'gaming' }
     return $null
@@ -859,20 +968,12 @@ $ExtFiles['common.js'] = @'
 
   // ---- topics: the same word lists as Topics.kt on the phone, written by tools/topics.py
   // >>> lists (written by tools/topics.py; do not edit here)
-  var MANHWA = /\b(manhwas?|manhuas?|mangas?|webtoons?|donghua|isekai|murim|webnovel|web novel|light novel|regressor|reincarnated|max[- ]level|cheat skill|in another world|(?<!['\u2019])(sss|ss|s|f)[- ]rank(ed|er)?|(anime|comic|comics) recap|recap (anime|comic|comics)|solo leveling|omniscient reader|tower of god|lookism|eleceed|nano machine)\b/;
-  var WEAK = /\b(hunters?|dungeons?|guilds?|demons?|monsters?|blacksmiths?|swordsmans?|swordmasters?|mages?|necromancers?|awakeneds?|overpowereds?|strongests?|weakests?|reborns?|betrayeds?|villainesss?|dukes?|emperors?|tyrants?|immortals?|cultivators?|cultivations?|sects?|regresseds?)\b/g;
   var CHESS = /\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen'?s gambit|king'?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b/;
   var GAMING = /\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur'?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b/;
   // <<< lists
-  // "manhwa", "chess", "gaming" or null
+  // "chess", "gaming" or null
   BL.banned = function (text) {
     var t = String(text || '').toLowerCase();
-    if (MANHWA.test(t)) return 'manhwa';
-    // Two different give-away words: "the weakest hunter was reborn as a demon".
-    var weak = t.match(WEAK) || [];
-    var kinds = {};
-    for (var i = 0; i < weak.length; i++) kinds[weak[i].replace(/s$/, '')] = 1;
-    if (Object.keys(kinds).length >= 2) return 'manhwa';
     if (CHESS.test(t)) return 'chess';
     if (GAMING.test(t)) return 'gaming';
     return null;
@@ -1103,7 +1204,7 @@ $ExtFiles['manifest.json'] = @'
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
   "icons": {
     "16": "icon16.png",
@@ -1552,6 +1653,11 @@ function Show-Status {
     try { $wt = Get-ScheduledTask -TaskName $WatchTask -ErrorAction Stop } catch { }
     $running = @(Get-Watchers).Count
     Write-Host ('  Shorts/Reels watcher: ' + $(if (-not $wt) { 'task MISSING (choose 1 to repair)' } elseif ($running -gt 0) { 'running' } else { 'NOT running yet (starts at sign-in, or within 3 minutes)' }))
+    $allowFile = Join-Path $Dir 'allow-state.txt'
+    if (Test-Path $allowFile) {
+        $parts = "$(Get-Content -Path $allowFile | Select-Object -First 1)".Split('|')
+        Write-Host ('  Exception past the filter: ' + $parts[1] + ' (' + $(if ($parts[0] -eq 'rule') { 'working' } else { 'through the hosts file' }) + ')')
+    }
     $f = Test-Filter
     if ($f -eq $true) { Write-Host '  Filter check: WORKING (an adult site is being blocked).' }
     elseif ($f -eq $false) { Write-Host '  Filter check: NOT BLOCKING right now. If this stays after 5 minutes, tell Claude.' }
@@ -1584,7 +1690,7 @@ function Turn-On {
         Write-Host ''
         Write-Host '  This blocks adult sites on this whole computer, for every browser and every'
         Write-Host '  Windows user. It also closes YouTube Shorts, Instagram and Facebook Reels,'
-        Write-Host '  TikTok, and YouTube videos about manhwa, chess or gaming.'
+        Write-Host '  TikTok, and YouTube videos about chess or gaming.'
         Write-Host '  YouTube, Instagram and Facebook get the phone rules through the BackLife browser'
         Write-Host '  extension, which you add to your browser once (shown after this). Incognito goes.'
         Write-Host '  It puts itself back if changed. To turn it off you have to ask here and then'

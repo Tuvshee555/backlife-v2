@@ -40,7 +40,7 @@ class TopicsTest {
 
     @Test fun everyExampleIsJudgedAsListed() {
         val all = cases()
-        assertEquals(setOf("manhwa", "chess", "gaming", "fine"), all.keys)
+        assertEquals(setOf("chess", "gaming", "fine"), all.keys)
         var n = 0
         for ((want, titles) in all) {
             for (t in titles) {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
   "icons": {
     "16": "icon16.png",

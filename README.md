@@ -116,13 +116,12 @@ endless reels behind it; Back, which is the system's, still works. Any other ree
 
 ## Banned topics
 
-YouTube videos and searches about manhwa-style recaps, chess, and gaming of any kind are
-closed. The word lists are in `tools/topics.py`, which writes them into the phone app
-(`blocker/Topics.kt`), the browser extension and the computer's watcher; the example titles
-in `tools/topics_cases.json` are run against all three.
+YouTube videos and searches about chess, and about gaming of any kind, are closed. The word
+lists are in `tools/topics.py`, which writes them into the phone app (`blocker/Topics.kt`),
+the browser extension and the computer's watcher; the example titles in
+`tools/topics_cases.json` are run against all three. (Manhwa and similar recap videos were on
+the list for a while and were taken off again at the owner's request.)
 
-- **manhwa:** one give-away word (manhwa, webtoon, isekai, "S-rank", "reincarnated"...) or
-  two different words of the genre in one title ("the weakest hunter was reborn as a demon").
 - **chess:** the game, its sites, openings and well-known players.
 - **gaming:** the word itself, game titles, and for Counter-Strike and Valorant the
   players, teams and tournaments, since those videos rarely name the game.
@@ -216,10 +215,19 @@ over adb from a computer. Screen detection goes by English wording.
   It was tested here in Chromium against the live sites (signed out) and by simulating
   videos with different tags; it was modelled on how the "North" extension works.
 - **Banned topics.** On a page without the extension's mark, the watcher still closes
-  YouTube tabs whose title or search is about manhwa, chess or gaming. Its log is
+  YouTube tabs whose title or search is about chess or gaming. Its log is
   `%LOCALAPPDATA%\BackLife\watch.log`; menu choice 5 shows what it reads from a browser.
 - To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
 
+- **One site let past the filter, by the owner's choice:** `hdtoday.at`, a movie site that
+  Cloudflare Family blocks (it is among the lists AdGuard Family, the phone's filter, lets
+  through; the computer had fallen back to Cloudflare Family because AdGuard did not answer
+  there). `$AllowSites` in the guard lists it. Its names, and only its names, are sent to
+  Google's resolver by a name-resolution rule (`Add-DnsClientNrptRule`, one rule for the name
+  and one for everything under it); the ads and pop-ups it loads from other addresses still
+  go through the filter. If the rule does not take on some Windows edition, the guard writes
+  the site's current addresses into the hosts file instead (`www.` too), refreshed every run.
+  `Show-Status` says which way it works; the 7-day unlock removes it with the rest.
 - DNS typed in by hand on an adapter is noted before the first change and given back on
   unlock. A VPN adapter gets the filter too, so names that only exist inside a work VPN
   stop resolving while the lock is on.
