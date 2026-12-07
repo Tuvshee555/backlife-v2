@@ -225,9 +225,11 @@ over adb from a computer. Screen detection goes by English wording.
   there). `$AllowSites` in the guard lists it. Its names, and only its names, are sent to
   Google's resolver by a name-resolution rule (`Add-DnsClientNrptRule`, one rule for the name
   and one for everything under it); the ads and pop-ups it loads from other addresses still
-  go through the filter. If the rule does not take on some Windows edition, the guard writes
-  the site's current addresses into the hosts file instead (`www.` too), refreshed every run.
-  `Show-Status` says which way it works; the 7-day unlock removes it with the rest.
+  go through the filter. The site's current addresses (and `www.`) are also written into the
+  hosts file, so it works in every browser whatever it does about the rule; they are looked
+  up again on every run and kept while Google's answer still has them, so the file does not
+  change every two minutes. `Show-Status` says which of the two works; the 7-day unlock
+  removes both with the rest.
 - DNS typed in by hand on an adapter is noted before the first change and given back on
   unlock. A VPN adapter gets the filter too, so names that only exist inside a work VPN
   stop resolving while the lock is on.

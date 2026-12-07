@@ -422,12 +422,35 @@ function Set-AllowRule([bool]$on) {
             Clear-DnsClientCache
             Log 'exception rule removed'
         }
-    } catch { Log ('exception rule could not be set: ' + $_.Exception.Message) }
+    } catch {
+        Log ('exception rule could not be set: ' + $_.Exception.Message)
+        if (-not $on) {
+            # Best effort at unlock: take the rules out of the registry by hand.
+            try {
+                $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig'
+                foreach ($k in @(Get-ChildItem -Path $key -ErrorAction SilentlyContinue)) {
+                    if ("$((Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue).Comment)" -eq $AllowComment) { Remove-Item -Path $k.PSPath -Recurse -Force -ErrorAction SilentlyContinue }
+                }
+                Clear-DnsClientCache
+            } catch { }
+        }
+    }
 }
 
-# If the rule does not take (an edition of Windows without it), the names go into the hosts
-# file instead, with the addresses Google's resolver gives now. They are looked up again on
-# every run, so they stay current. www. is added; other names under the site are not covered.
+# Addresses that can be a real site's: not private, loopback or link-local ones (a Wi-Fi login
+# page can answer a lookup with its own address).
+function Test-PublicIp([string]$ip) {
+    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return $false }
+    if (($ip -match '^(0|10|127)\.') -or ($ip -match '^192\.168\.') -or ($ip -match '^169\.254\.') -or ($ip -match '^172\.(1[6-9]|2\d|3[01])\.')) { return $false }
+    return $true
+}
+
+# The allowed names (and www.) are also written into the hosts file, with the addresses
+# Google's resolver gives now, in their own block. That works in every browser whatever it
+# does about the rule above, and covers the site itself; the rule covers what is under it.
+# The addresses are looked up on every run. Ones already in the file are kept while the
+# answer still has them, so a network that hands out another pair each time does not make
+# the file change every two minutes. Returns whether the block is in place.
 function Set-AllowHosts([bool]$on) {
     try {
         $file = Get-HostsPath
@@ -435,60 +458,74 @@ function Set-AllowHosts([bool]$on) {
         $old = @()
         if (Test-Path $file) { $old = @([IO.File]::ReadAllLines($file, $enc)) }
         $rest = New-Object System.Collections.Generic.List[string]
+        $mineOld = New-Object System.Collections.Generic.List[string]
         $inside = $false
         foreach ($line in $old) {
             if ($line -eq '# BackLife allow start') { $inside = $true; continue }
             if ($line -eq '# BackLife allow end') { $inside = $false; continue }
-            if (-not $inside) { $rest.Add($line) }
+            if ($inside) { $mineOld.Add($line) } else { $rest.Add($line) }
         }
+        $block = New-Object System.Collections.Generic.List[string]
         if ($on) {
-            $mine = New-Object System.Collections.Generic.List[string]
             foreach ($site in $AllowSites) {
-                $ips = @()
+                $answer = @()
                 foreach ($server in $AllowResolvers) {
                     try {
                         $r = Resolve-DnsName -Name $site -Type A -Server $server -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop
-                        $ips = @($r | Where-Object { $_.IPAddress -and ($_.IPAddress -ne '0.0.0.0') } | ForEach-Object { $_.IPAddress } | Select-Object -First 2)
+                        $answer = @($r | Where-Object { $_.IPAddress -and (Test-PublicIp $_.IPAddress) } | ForEach-Object { $_.IPAddress } | Sort-Object -Unique)
                     } catch { }
-                    if ($ips.Count -gt 0) { break }
+                    if ($answer.Count -gt 0) { break }
                 }
-                foreach ($ip in $ips) { $mine.Add($ip + ' ' + $site); $mine.Add($ip + ' www.' + $site) }
+                $pattern = '^(\S+) ' + [regex]::Escape($site) + '$'
+                $kept = @($mineOld | Where-Object { $_ -match $pattern } | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $answer -contains $_ } | Select-Object -First 2)
+                $use = @($(if ($kept.Count -gt 0) { $kept } else { $answer | Select-Object -First 2 }))
+                foreach ($ip in $use) { $block.Add($ip + ' ' + $site); $block.Add($ip + ' www.' + $site) }
             }
-            if ($mine.Count -gt 0) {
-                $rest.Add('# BackLife allow start')
-                foreach ($m in $mine) { $rest.Add($m) }
-                $rest.Add('# BackLife allow end')
-            }
+            if ($block.Count -gt 0) { $block.Insert(0, '# BackLife allow start'); $block.Add('# BackLife allow end') }
+        }
+        # Always just before the porn block when there is one, so the two never swap places
+        # (each is rewritten by its own function) and the file is not rewritten for it.
+        if ($block.Count -gt 0) {
+            $at = $rest.IndexOf('# BackLife start')
+            if ($at -ge 0) { $rest.InsertRange($at, $block) } else { $rest.AddRange($block) }
         }
         if (-not (Same $old $rest)) { [IO.File]::WriteAllLines($file, $rest.ToArray(), $enc) }
-    } catch { }
+        return ((-not $on) -or ($block.Count -gt 0))
+    } catch {
+        Log ('exception: the hosts file could not be changed: ' + $_.Exception.Message)
+        return $false
+    }
 }
 
 function Set-Allowed([bool]$on) {
     $stateFile = Join-Path $Dir 'allow-state.txt'
     if (-not $on) {
         Set-AllowRule $false
-        Set-AllowHosts $false
+        [void](Set-AllowHosts $false)
         Remove-Item -Path $stateFile, (Join-Path $Dir 'allow-rule.txt') -Force -ErrorAction SilentlyContinue
         return
     }
     Set-AllowRule $true
-    $works = $true
-    foreach ($site in $AllowSites) { if (-not (Test-Opens $site)) { $works = $false } }
-    if (-not $works) {
-        # No answer at all from Google's resolver either: there is no network, which says
-        # nothing about the rule. Leave everything as it is until there is.
-        $net = $false
-        try { Resolve-DnsName -Name 'example.com' -Type A -Server $AllowResolvers[0] -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop | Out-Null; $net = $true } catch { }
-        if (-not $net) { return }
+    # No answer at all from Google's resolver: there is no network, which says nothing about
+    # the exception. Leave everything as it is until there is.
+    $net = $false
+    try { Resolve-DnsName -Name 'example.com' -Type A -Server $AllowResolvers[0] -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop | Out-Null; $net = $true } catch { }
+    if (-not $net) { return }
+    # Does the rule take? A moment after it is added it may not yet, so a few looks. This is
+    # for the log and the menu; the hosts lines below do not depend on it.
+    $ruleWorks = $false
+    for ($try = 1; ($try -le 3) -and (-not $ruleWorks); $try++) {
+        if ($try -gt 1) { Start-Sleep -Seconds 2 }
+        $ruleWorks = $true
+        foreach ($site in $AllowSites) { if (-not (Test-Opens $site)) { $ruleWorks = $false } }
     }
-    Set-AllowHosts (-not $works)
-    $now = $(if ($works) { 'rule' } else { 'hosts' })
+    $hostsOk = Set-AllowHosts $true
+    $now = $(if ($ruleWorks) { 'rule' } else { 'norule' }) + '+' + $(if ($hostsOk) { 'hosts' } else { 'nohosts' })
     $was = ''
     if (Test-Path $stateFile) { $was = "$(Get-Content -Path $stateFile | Select-Object -First 1)".Split('|')[0] }
     if ($was -ne $now) {
         Set-Content -Path $stateFile -Value ($now + '|' + ($AllowSites -join ', ')) -Encoding ASCII
-        Log ('exception for ' + ($AllowSites -join ', ') + ' works through: ' + $(if ($works) { 'the name-resolution rule' } else { 'the hosts file (the rule did not take)' }))
+        Log ('exception for ' + ($AllowSites -join ', ') + ': ' + $now)
     }
 }
 
@@ -1656,7 +1693,13 @@ function Show-Status {
     $allowFile = Join-Path $Dir 'allow-state.txt'
     if (Test-Path $allowFile) {
         $parts = "$(Get-Content -Path $allowFile | Select-Object -First 1)".Split('|')
-        Write-Host ('  Exception past the filter: ' + $parts[1] + ' (' + $(if ($parts[0] -eq 'rule') { 'working' } else { 'through the hosts file' }) + ')')
+        $how = switch ($parts[0]) {
+            'rule+hosts' { 'working: name-resolution rule and hosts file' }
+            'norule+hosts' { 'working through the hosts file only' }
+            'rule+nohosts' { 'the name-resolution rule only, no address found for the hosts file' }
+            default { 'NOT working yet' }
+        }
+        Write-Host ('  Exception past the filter: ' + $parts[1] + ' (' + $how + ')')
     }
     $f = Test-Filter
     if ($f -eq $true) { Write-Host '  Filter check: WORKING (an adult site is being blocked).' }
