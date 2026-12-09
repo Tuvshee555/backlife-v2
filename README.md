@@ -86,7 +86,14 @@ report (layout and decisions, on-screen text masked) for fixing them.
   shade is closed the moment it opens (the system's own "dismiss notification shade"
   request; Back as well, but only where the window's title says it is the shade or the
   control centre, so the power menu is never closed by it) and the covers stay up
-  meanwhile. Brightness and notifications are reached from the home screen. If the shade
+  meanwhile. Brightness and notifications are reached from the home screen.
+  Closing it after the fact was felt as slow, so there are two more parts. First, an
+  invisible strip over the status bar swallows touches while one of these apps is in front
+  and upright: the swipe that pulls the shade starts on the status bar, and a touch that
+  lands on the strip never reaches it, so the shade does not start to open. Second, any
+  event from the shade (not only its announcing itself as a window, which comes when it is
+  already open) triggers the check, and the watchdog no longer takes the shade in front
+  for "the app was left", which used to pull the covers down before the shade was dealt with. If the shade
   will not close after eight tries, the earlier behaviour takes over: covers down, the app
   beneath found in the list of windows and still checked by short rules (Home page left by
   tapping, Home pressed at night).

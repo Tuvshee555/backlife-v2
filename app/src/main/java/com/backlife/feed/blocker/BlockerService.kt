@@ -97,6 +97,7 @@ class BlockerService : AccessibilityService() {
         clearCovers()
         Diag.log("service unbound")
         dropFloat()
+        dropShadeGuard()
         return super.onUnbind(intent)
     }
 
@@ -105,6 +106,7 @@ class BlockerService : AccessibilityService() {
         try { contentResolver.unregisterContentObserver(dnsObserver) } catch (_: Exception) {}
         clearCovers()
         dropFloat()
+        dropShadeGuard()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -112,6 +114,7 @@ class BlockerService : AccessibilityService() {
     override fun onInterrupt() {
         clearCovers()
         dropFloat()
+        dropShadeGuard()
     }
 
     // ---- timing: react to the moment an app is opened or left, not to the next poll
@@ -227,6 +230,20 @@ class BlockerService : AccessibilityService() {
             Diag.log("left to home screen ($pkg)")
             leave()
             handler.postDelayed({ scheduleCheck() }, HOLD_OFF_MS + 20)
+            return
+        }
+
+        // The shade starting to come down over a watched app. Waiting for it to announce
+        // itself as a new window was slow: by then it was fully open. Any event from it is
+        // enough to ask one cheap question, whether it is the window in use now.
+        if (pkg == SYSTEM_UI && (currentPkg != null || covers.isNotEmpty())) {
+            if (stateChange) {
+                checkNow()
+            } else if (now - shadeLookAt > 50) {
+                shadeLookAt = now
+                val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
+                if (front == SYSTEM_UI) checkNow()
+            }
             return
         }
 
@@ -401,6 +418,7 @@ class BlockerService : AccessibilityService() {
 
             // Night: closed.
             if (NightBlock.isNight()) {
+                dropShadeGuard()
                 if (covers.isNotEmpty()) clearCovers()
                 liveWanted = emptyMap()
                 when {
@@ -419,6 +437,9 @@ class BlockerService : AccessibilityService() {
                 handler.postDelayed({ scheduleCheck(urgent = true) }, 700)
                 return
             }
+            val shape = Rect()
+            root.getBoundsInScreen(shape)
+            if (!small && shape.width() <= shape.height()) showShadeGuard() else dropShadeGuard()
             if (currentPkg != null && currentPkg != pkg) remember()
             val justOpened = currentPkg != pkg
             currentPkg = pkg
@@ -664,6 +685,7 @@ class BlockerService : AccessibilityService() {
         }
         remember()
         currentPkg = null
+        dropShadeGuard()
         shadeMode = false
         smallMode = false
         smallSince = 0L
@@ -1184,7 +1206,10 @@ class BlockerService : AccessibilityService() {
                     } else {
                         nullTicks = 0
                         if (pkg != IG && pkg != YT && pkg != FB) {
-                            if (shadeMode && pkg == SYSTEM_UI) scheduleCheck(urgent = true) // the shade is down over an app: keep looking
+                            // The shade in front is not "the app was left": check() looks at
+                            // what is beneath it, and only leaves if that is not a watched app.
+                            // (Leaving here took the covers down before the shade was dealt with.)
+                            if (pkg == SYSTEM_UI) checkNow()
                             else if (!holdingOptimistic()) leave()
                         } else if (shadeMode || pkg != currentPkg || ++watchTicks % 4 == 0) {
                             // The full look at the screen is driven by the app's own events;
@@ -1570,6 +1595,39 @@ class BlockerService : AccessibilityService() {
     private var shadeMode = false
     private var shadeBlindLogged = false
     private var shadeMisses = 0
+    private var shadeLookAt = 0L
+    private var guardView: View? = null
+
+    /**
+     * An invisible strip over the status bar that swallows touches. The shade is pulled by a
+     * swipe that starts on the status bar; covers sit above the status bar, so a touch that
+     * lands on this strip never reaches it and the shade does not start to open at all.
+     * Closing it after it opens (below) remains as the second line.
+     * Only upright: sideways, a full-screen video has its own controls along the top.
+     */
+    private fun showShadeGuard() {
+        if (guardView != null) return
+        try {
+            val dm = resources.displayMetrics
+            val h = statusBarHeight() + (4 * dm.density).toInt()
+            val v = View(this).apply {
+                setBackgroundColor(0x00000000)
+                isClickable = true
+            }
+            wm.addView(v, coverParams(Rect(0, 0, minOf(dm.widthPixels, dm.heightPixels), h), seeThrough = true))
+            guardView = v
+            Diag.log("shade guard: strip over the status bar is up (height $h)")
+        } catch (e: Throwable) {
+            Diag.log("shade guard failed: $e")
+        }
+    }
+
+    private fun dropShadeGuard() {
+        val v = guardView ?: return
+        guardView = null
+        try { wm.removeViewImmediate(v) } catch (_: Throwable) {}
+    }
+
     private var shadeTries = 0
     private var shadeTryAt = 0L
     private var shadeGaveUp = false
@@ -1588,10 +1646,10 @@ class BlockerService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= 31) {
             how = if (performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)) "dismiss" else "dismiss refused"
         }
-        if (isPanel && (Build.VERSION.SDK_INT < 31 || attempt >= 3)) {
+        if (isPanel && (Build.VERSION.SDK_INT < 31 || attempt >= 2)) {
             how += if (performGlobalAction(GLOBAL_ACTION_BACK)) " +back" else " +back refused"
         }
-        if (attempt == 1 || attempt == 3 || attempt == 8) Diag.log("shade: close attempt $attempt ($how)")
+        if (attempt == 1 || attempt == 3 || attempt == 10) Diag.log("shade: close attempt $attempt ($how)")
     }
 
     /** Is the phone showing the lock screen, or off? Then there is nothing to look at. */
@@ -1647,14 +1705,14 @@ class BlockerService : AccessibilityService() {
         // closed the moment it opens, and the covers stay where they are meanwhile. Whoever
         // wants the brightness or a notification goes to the home screen first.
         if (!shadeGaveUp) {
-            if (shadeTries < 8) {
-                if (now - shadeTryAt >= 110) {
+            if (shadeTries < 10) {
+                if (now - shadeTryAt >= 60) {
                     shadeTryAt = now
                     shadeTries++
                     closeShade(shadeTries)
                     toastOnce("BackLife: the pull-down panel is closed inside this app")
                 }
-                handler.postDelayed({ scheduleCheck(urgent = true) }, 130)
+                handler.postDelayed({ checkNow() }, 70)
                 return
             }
             // It will not close (some other system window, or a phone that ignores the
