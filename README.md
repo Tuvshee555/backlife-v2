@@ -79,17 +79,17 @@ report (layout and decisions, on-screen text masked) for fixing them.
   the Google app and other search apps, and anything installed that offers to open a web
   link) is sent to the home screen from 22:00 to 06:00. Added after the filter was got
   around at night by searching for titles by name: a filtered search still finds something.
-- **The notification shade over an app.** Pulling the shade or quick settings down makes it
-  the window in use, while the app stays on screen beneath it, dimmed but still playing.
-  Opening an app and pulling the shade half way used to leave its Home feed, reels, or at
-  night the open app itself, to look at: nothing checked the app, and its covers were taken
-  down (they are drawn above the shade and would hide it). Now, while the shade is in front,
-  the app beneath it is found in the list of windows and still checked, without covers:
-  at night it is sent Home; by day its Home page (Instagram Home, Facebook Home, a YouTube
-  tab other than You) is left by tapping, with Home pressed if only Back would be needed.
-  Only short rules run there, because under a half-open shade part of a window reads as
-  visible and part as hidden: a page opened on purpose (Instagram notifications, a profile,
-  a video page) is left alone. Reel viewers are not detected under the shade.
+- **No notification shade over these apps.** Pulling the shade or quick settings down makes
+  it the window in use, while the app stays on screen beneath it; the covers, which are
+  drawn above the shade, would have to come off, and what they hide would be there to watch
+  for as long as the shade is held half open. So over Instagram, YouTube and Facebook the
+  shade is closed the moment it opens (the system's own "dismiss notification shade"
+  request; Back as well, but only where the window's title says it is the shade or the
+  control centre, so the power menu is never closed by it) and the covers stay up
+  meanwhile. Brightness and notifications are reached from the home screen. If the shade
+  will not close after eight tries, the earlier behaviour takes over: covers down, the app
+  beneath found in the list of windows and still checked by short rules (Home page left by
+  tapping, Home pressed at night).
 - **Small windows:** a watched app in a floating window or split screen reports its contents
   at full size and merely shifted, so covers land in the wrong place. No covers are drawn
   there; any screen that would need one (a tab bar, a video page) is sent Back until the app

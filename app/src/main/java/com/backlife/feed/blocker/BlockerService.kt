@@ -1570,6 +1570,29 @@ class BlockerService : AccessibilityService() {
     private var shadeMode = false
     private var shadeBlindLogged = false
     private var shadeMisses = 0
+    private var shadeTries = 0
+    private var shadeTryAt = 0L
+    private var shadeGaveUp = false
+    private var shadeTitle = ""
+
+    /**
+     * Folds the notification shade or quick settings away. The request made for exactly this
+     * leaves other system windows (the power menu, the volume panel) alone. Should the phone
+     * not act on it, Back does the same, but only where the window's own title says it is
+     * the shade or the control centre, so that the power menu is never closed by mistake.
+     */
+    private fun closeShade(attempt: Int) {
+        val t = shadeTitle.lowercase()
+        val isPanel = "notification" in t || "shade" in t || "control" in t || "quick" in t || "panel" in t
+        var how = ""
+        if (Build.VERSION.SDK_INT >= 31) {
+            how = if (performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)) "dismiss" else "dismiss refused"
+        }
+        if (isPanel && (Build.VERSION.SDK_INT < 31 || attempt >= 3)) {
+            how += if (performGlobalAction(GLOBAL_ACTION_BACK)) " +back" else " +back refused"
+        }
+        if (attempt == 1 || attempt == 3 || attempt == 8) Diag.log("shade: close attempt $attempt ($how)")
+    }
 
     /** Is the phone showing the lock screen, or off? Then there is nothing to look at. */
     private fun keyguardUp(): Boolean = try {
@@ -1601,10 +1624,13 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun checkUnderShade(pkg: String, app: AccessibilityNodeInfo) {
+        val now = SystemClock.uptimeMillis()
         if (!shadeMode) {
             shadeMode = true
-            if (covers.isNotEmpty()) clearCovers()
-            Diag.log("shade over $pkg: covers down, the app is still checked (readable=${app.isVisibleToUser})")
+            shadeTries = 0
+            shadeGaveUp = false
+            shadeTitle = try { windows?.firstOrNull { it.isActive }?.title?.toString() } catch (_: Throwable) { null } ?: ""
+            Diag.log("shade over $pkg (window \"$shadeTitle\"): closing it")
         }
         currentPkg = pkg
         startWatchdog()
@@ -1614,6 +1640,28 @@ class BlockerService : AccessibilityService() {
                 if (performGlobalAction(GLOBAL_ACTION_HOME)) "sent to the home screen" else "home failed"
             }
             return
+        }
+        // The shade is not allowed over these apps at all: with it down the covers would have
+        // to come off (they are drawn above it and would hide it), and what they hide would
+        // be there to watch, dimmed, for as long as the shade is held half open. So it is
+        // closed the moment it opens, and the covers stay where they are meanwhile. Whoever
+        // wants the brightness or a notification goes to the home screen first.
+        if (!shadeGaveUp) {
+            if (shadeTries < 8) {
+                if (now - shadeTryAt >= 110) {
+                    shadeTryAt = now
+                    shadeTries++
+                    closeShade(shadeTries)
+                    toastOnce("BackLife: the pull-down panel is closed inside this app")
+                }
+                handler.postDelayed({ scheduleCheck(urgent = true) }, 130)
+                return
+            }
+            // It will not close (some other system window, or a phone that ignores the
+            // request). Then the old way: covers down, and the app beneath still checked.
+            shadeGaveUp = true
+            if (covers.isNotEmpty()) clearCovers()
+            Diag.log("shade over $pkg would not close after $shadeTries tries (window \"$shadeTitle\"): covers down, short rules in use")
         }
         // Only the short rules run under the shade. The ordinary ones go by what is visible,
         // and under a shade that is half down part of the window reads as visible and part
