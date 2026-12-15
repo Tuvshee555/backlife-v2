@@ -11,11 +11,12 @@ tools/pc/BackLifePC.cmd. Entries are lower-case regular-expression fragments tha
 same in Java, JavaScript and .NET; they are matched as whole words.
 
 What gets a video closed, in this order:
-  chess   any CHESS word
-  gaming  any GAMING word
+  sports  any SPORTS word: football (both kinds) and basketball
+  gaming  any GAMING word, unless a CHESS word is there too
 
-(Manhwa and similar was on this list until the owner took it off again; nothing here
-matches it now.)
+Chess is allowed: its words do not close anything, they only excuse a video from the gaming
+list, where YouTube and its titles often file it ("chess gameplay", category "Gaming").
+(Chess was banned for a while, and manhwa before that; the owner took both off again.)
 """
 import os
 import re
@@ -29,6 +30,25 @@ CHESS = [
     "gukesh", "praggnanandhaa", "pragg", "nepomniachtchi", "firouzja", "caruana", "kasparov", "bobby fischer",
     "stockfish", "sicilian defen[cs]e", "queen'?s gambit", "king'?s indian", "caro[- ]kann", "london system",
     "en passant", "agadmator", "naroditsky", "anna cramling", "botez", "eric rosen",
+]
+
+# Football, the round ball and the American kind, and basketball. Ordinary words that are
+# also a club or a player ("arsenal", "chelsea", "barcelona", "curry", "bulls") are left
+# out or tied to another word, so a city guide or a recipe is not closed.
+SPORTS = [
+    "football", "footballers?", "soccer", "futbol", "premier league", "champions league", "europa league", "la liga",
+    "serie a", "bundesliga", "ligue 1", "uefa", "fifa", "world cup", "euro 20[0-9][0-9]", "copa america",
+    "ballon d'?or", "el clasico", "match highlights", "all goals", "goals and highlights", "transfer news",
+    "messi", "ronaldo", "cristiano", "neymar", "mbappe", "haaland", "bellingham", "vinicius", "lamine yamal",
+    "mo salah", "de bruyne", "harry kane", "lewandowski", "modric", "benzema", "zidane", "maradona", "guardiola",
+    "mourinho", "klopp", "ancelotti",
+    "real madrid", "fc barcelona", "barca", "manchester united", "man united", "man utd", "manchester city",
+    "man city", "liverpool fc", "arsenal fc", "chelsea fc", "tottenham", "bayern", "psg", "juventus", "inter milan",
+    "ac milan", "atletico madrid", "dortmund",
+    "nfl", "super bowl", "touchdowns?", "quarterbacks?",
+    "basketball", "nba", "wnba", "euroleague", "fiba", "march madness", "slam dunk", "dunks?", "lebron",
+    "steph(en)? curry", "kobe bryant", "michael jordan", "giannis", "jokic", "doncic", "kevin durant", "wembanyama",
+    "lakers", "celtics", "knicks", "golden state warriors", "chicago bulls",
 ]
 
 GAMING = [
@@ -69,7 +89,7 @@ def group(words):
     return r"\b(" + "|".join(words) + r")\b"
 
 
-RX = {"chess": group(CHESS), "gaming": group(GAMING)}
+RX = {"sports": group(SPORTS), "chess": group(CHESS), "gaming": group(GAMING)}
 
 for name, rx in RX.items():
     re.compile(rx)  # a typo in a fragment should fail here, not on the phone
@@ -104,14 +124,17 @@ def ps(rx):
 
 
 replace_between("app/src/main/java/com/backlife/feed/blocker/Topics.kt", "    // >>> lists (written by tools/topics.py; do not edit here)", "    // <<< lists", "\n".join([
+    f"    private val SPORTS = Regex({kotlin(RX['sports'])})",
     f"    private val CHESS = Regex({kotlin(RX['chess'])})",
     f"    private val GAMING = Regex({kotlin(RX['gaming'])})",
 ]))
 replace_between("tools/pc/ext/common.js", "  // >>> lists (written by tools/topics.py; do not edit here)", "  // <<< lists", "\n".join([
+    f"  var SPORTS = {js(RX['sports'])};",
     f"  var CHESS = {js(RX['chess'])};",
     f"  var GAMING = {js(RX['gaming'])};",
 ]))
 replace_between("tools/pc/BackLifePC.cmd", "# >>> lists (written by tools/topics.py; do not edit here)", "# <<< lists", "\n".join([
+    f"$Sports = {ps(RX['sports'])}",
     f"$Chess = {ps(RX['chess'])}",
     f"$Gaming = {ps(RX['gaming'])}",
 ]))

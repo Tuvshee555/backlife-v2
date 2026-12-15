@@ -98,6 +98,7 @@ class BlockerService : AccessibilityService() {
         Diag.log("service unbound")
         dropFloat()
         dropShadeGuard()
+        dropEntry()
         return super.onUnbind(intent)
     }
 
@@ -115,6 +116,7 @@ class BlockerService : AccessibilityService() {
         clearCovers()
         dropFloat()
         dropShadeGuard()
+        dropEntry()
     }
 
     // ---- timing: react to the moment an app is opened or left, not to the next poll
@@ -197,6 +199,7 @@ class BlockerService : AccessibilityService() {
         if (pkg != null && pkg in homePkgs && t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val name = (event.contentDescription ?: event.text?.joinToString(" "))?.toString()?.trim()?.lowercase()
             val target = HOME_LABELS[name]
+            if (target != null && !NightBlock.isNight()) showEntry(target)
             if (target != null && covers.isEmpty() && !NightBlock.isNight()) {
                 val put = loadTemplate(target)
                 if (put != null) {
@@ -418,6 +421,7 @@ class BlockerService : AccessibilityService() {
 
             // Night: closed.
             if (NightBlock.isNight()) {
+                dropEntry()
                 dropShadeGuard()
                 if (covers.isNotEmpty()) clearCovers()
                 liveWanted = emptyMap()
@@ -442,6 +446,11 @@ class BlockerService : AccessibilityService() {
             if (!small && shape.width() <= shape.height()) showShadeGuard() else dropShadeGuard()
             if (currentPkg != null && currentPkg != pkg) remember()
             val justOpened = currentPkg != pkg
+            // Away for more than a moment (not a volume panel or a dialog flickering past):
+            // the opening pause. See showEntry().
+            val seen = lastFront[pkg] ?: 0L
+            lastFront[pkg] = now
+            if (justOpened && !small && now - seen > ENTRY_AWAY_MS) showEntry(pkg)
             currentPkg = pkg
             if (justOpened) graceUntil = maxOf(graceUntil, now + OPEN_GRACE_MS)
             if (justOpened) {
@@ -735,6 +744,7 @@ class BlockerService : AccessibilityService() {
                         val r = Rect()
                         root.getBoundsInScreen(r)
                         r.top = maxOf(r.top, statusBarHeight())
+                        r.bottom -= (24 * resources.displayMetrics.density).toInt() // the home gesture starts down there
                         setCovers(mapOf("fb:reel_shield" to r), 0)
                         return
                     }
@@ -1280,6 +1290,7 @@ class BlockerService : AccessibilityService() {
                     if (!shield) paintCover(v, color)
                     wm.addView(v, coverParams(r, shield))
                     covers[key] = Cover(v, Rect(r))
+                    addedCover = true
                     Diag.log("cover + $key [${r.left},${r.top} ${r.right},${r.bottom}]")
                 } else {
                     if (!shield) paintCover(existing.view, color)
@@ -1303,6 +1314,110 @@ class BlockerService : AccessibilityService() {
             }
         }
         if (covers.isNotEmpty()) startWatchdog()
+        if (addedCover) {
+            addedCover = false
+            raiseEntry() // a window added later sits on top: put the opening pause back above it
+        }
+    }
+
+    private var addedCover = false
+
+    // ------------------------------------------------------------------ the opening pause
+    //
+    // For the first seconds after one of the apps comes to the front, the whole screen is
+    // covered. Everything this service does comes a moment after the app draws: reading the
+    // screen, putting covers up, leaving the Home page, closing the shade. That moment was
+    // enough to pull the shade or start a scroll. Under the pause the same work goes on, and
+    // when it lifts the app is already where it is allowed to be. Asked for by the owner.
+
+    private var entryView: TextView? = null
+    private var entryPkg: String? = null
+    private var entryUntil = 0L
+    private var entryStarted = 0L
+    private val lastFront = HashMap<String, Long>()
+
+    private val entryTick = object : Runnable {
+        override fun run() {
+            try {
+                val v = entryView ?: return
+                val now = SystemClock.uptimeMillis()
+                if (now >= entryUntil) {
+                    dropEntry()
+                    scheduleCheck(urgent = true)
+                    return
+                }
+                // The app was not opened after all, or was left again: nothing to pause for.
+                if (now - entryStarted > 1_500) {
+                    val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
+                    if (front != null && front != entryPkg && front != SYSTEM_UI) {
+                        dropEntry()
+                        return
+                    }
+                }
+                v.text = entryText(now)
+                handler.postDelayed(this, 250)
+            } catch (e: Throwable) {
+                Diag.log("opening pause failed: $e")
+                dropEntry()
+            }
+        }
+    }
+
+    private fun entryText(now: Long): String {
+        val left = ((entryUntil - now + 999) / 1000).coerceIn(1, ENTRY_MS / 1000)
+        return "BackLife\n\nOpening in $left"
+    }
+
+    private fun showEntry(pkg: String) {
+        if (entryView != null && entryPkg == pkg) return // already counting for this app
+        dropEntry()
+        val now = SystemClock.uptimeMillis()
+        entryPkg = pkg
+        entryStarted = now
+        entryUntil = now + ENTRY_MS
+        addEntryView()
+        handler.removeCallbacks(entryTick)
+        handler.postDelayed(entryTick, 250)
+        Diag.log("opening pause: $pkg covered for ${ENTRY_MS / 1000} s")
+    }
+
+    private fun addEntryView() {
+        try {
+            val dm = resources.displayMetrics
+            val full = if (Build.VERSION.SDK_INT >= 30) Rect(wm.maximumWindowMetrics.bounds) else Rect(0, 0, dm.widthPixels, dm.heightPixels)
+            // The strip at the very bottom stays free: the gesture for the home screen starts there.
+            full.bottom -= (24 * dm.density).toInt()
+            val dark = night()
+            val v = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 15f
+                setLineSpacing(0f, 1.2f)
+                setTextColor(if (dark) 0xFF8E9297.toInt() else 0xFF65676B.toInt())
+                setBackgroundColor(if (dark) 0xFF0C0F14.toInt() else 0xFFFFFFFF.toInt())
+                text = entryText(SystemClock.uptimeMillis())
+                isClickable = true // swallows touches
+            }
+            wm.addView(v, coverParams(full))
+            val old = entryView
+            entryView = v
+            if (old != null) try { wm.removeViewImmediate(old) } catch (_: Throwable) {}
+        } catch (e: Throwable) {
+            Diag.log("opening pause could not be shown: $e")
+        }
+    }
+
+    /** Covers put up since sit above the pause; a fresh copy of it goes back on top. */
+    private fun raiseEntry() {
+        if (entryView != null && SystemClock.uptimeMillis() < entryUntil) addEntryView()
+    }
+
+    private fun dropEntry() {
+        handler.removeCallbacks(entryTick)
+        val v = entryView
+        entryView = null
+        entryPkg = null
+        entryUntil = 0L
+        if (v != null) try { wm.removeViewImmediate(v) } catch (_: Throwable) {}
     }
 
     /** What a big cover shows. */
@@ -1322,25 +1437,38 @@ class BlockerService : AccessibilityService() {
     private fun buildCover(key: String): View {
         if (key.endsWith(":reel_shield")) {
             val d = resources.displayMetrics.density
+            fun pill(label: String) = TextView(this@BlockerService).apply {
+                text = label
+                textSize = 14f
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding((16 * d).toInt(), (9 * d).toInt(), (16 * d).toInt(), (9 * d).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 18 * d
+                    setColor(0xB3000000.toInt())
+                }
+            }
+            val wrap = android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
             return android.widget.FrameLayout(this).apply {
                 setBackgroundColor(0x00000000)
-                isClickable = true // swallows every touch; Back is the system's and still works
+                isClickable = true // swallows every touch, so the reel cannot be swiped on to others
+                // The cover also swallows the edge swipe this phone uses for Back, which left no
+                // way out (seen on the device). So it carries its own Back button.
                 addView(
-                    TextView(this@BlockerService).apply {
-                        text = "Sent to you \u00B7 swipe from the edge to go back"
-                        textSize = 12f
-                        setTextColor(0xFFFFFFFF.toInt())
-                        setPadding((14 * d).toInt(), (7 * d).toInt(), (14 * d).toInt(), (7 * d).toInt())
-                        background = GradientDrawable().apply {
-                            cornerRadius = 16 * d
-                            setColor(0x99000000.toInt())
-                        }
+                    pill("\u2039  Back").apply {
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setOnClickListener { try { Diag.log("sent reel: Back pressed -> " + back()) } catch (e: Throwable) { Diag.log("back failed: $e") } }
                     },
-                    android.widget.FrameLayout.LayoutParams(
-                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                        Gravity.TOP or Gravity.CENTER_HORIZONTAL,
-                    ).apply { topMargin = (10 * d).toInt() },
+                    android.widget.FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.START).apply {
+                        topMargin = (10 * d).toInt()
+                        leftMargin = (12 * d).toInt()
+                    },
+                )
+                addView(
+                    pill("Sent to you").apply { textSize = 12f },
+                    android.widget.FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.END).apply {
+                        topMargin = (12 * d).toInt()
+                        rightMargin = (12 * d).toInt()
+                    },
                 )
             }
         }
@@ -2098,6 +2226,7 @@ class BlockerService : AccessibilityService() {
             val r = Rect()
             root.getBoundsInScreen(r)
             r.top = maxOf(r.top, statusBarHeight())
+            r.bottom -= (24 * resources.displayMetrics.density).toInt() // the home gesture starts down there
             setCovers(mapOf("ig:reel_shield" to r), 0)
             return
         }
@@ -2170,9 +2299,25 @@ class BlockerService : AccessibilityService() {
         // Back from another tab, and then one more Back is what was meant: leave the app.
         // Not while the heart is fetching notifications, which are reached through Home.
         val nowIg = SystemClock.uptimeMillis()
-        if (sel == "search" || sel == "direct" || sel == "profile") igOtherTabAt = nowIg
+        if (sel == "search" || sel == "direct" || sel == "profile") {
+            igOtherTabAt = nowIg
+            igLastTab = sel
+        }
         if (sel == "feed" && viewer == null && "ig:feed_content" in wanted && nowIg > igHopUntil) {
-            if (nowIg - igOtherTabAt < TAB_BACK_MS) {
+            val returnTo = igReturnTo
+            if (returnTo != null) {
+                // Back from notifications, which were reached through Home by the heart: to
+                // the tab the heart was tapped on, not out of the app and not always Messages.
+                igReturnTo = null
+                val tab = when (returnTo) {
+                    "search" -> search
+                    "profile" -> profile
+                    else -> direct
+                }
+                act(IG, "ig:home(after notifications)->$returnTo") {
+                    if (tab != null && click(tab)) "tapped $returnTo" else goToInstagramMessages(root, direct)
+                }
+            } else if (nowIg - igOtherTabAt < TAB_BACK_MS) {
                 act(IG, "ig:home(back)->leave") { back() }
             } else {
                 act(IG, "ig:home->messages") { goToInstagramMessages(root, direct) }
@@ -2208,6 +2353,9 @@ class BlockerService : AccessibilityService() {
     private var igOtherTabAt = 0L
     /** While the heart is fetching notifications, Home may be passed through. */
     private var igHopUntil = 0L
+    /** The tab last seen selected, and the one to go back to after a look at notifications. */
+    private var igLastTab: String? = null
+    private var igReturnTo: String? = null
     /** When an open chat was last on screen. */
     private var igChatAt = 0L
     private var igSentReel = false
@@ -2246,7 +2394,12 @@ class BlockerService : AccessibilityService() {
     private fun instagramHeart() {
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         if (root?.packageName?.toString() != IG) return
-        igHopUntil = SystemClock.uptimeMillis() + 5_000
+        igHopUntil = SystemClock.uptimeMillis() + 8_000
+        // Where to come back to afterwards. And forget when another tab was last seen: Home
+        // straight after a tab otherwise reads as "Back was pressed, leave the app", which
+        // is what threw a quick look at notifications out of Instagram.
+        igReturnTo = igLastTab ?: "direct"
+        igOtherTabAt = 0L
         val home = byId(root, IG, "feed_tab")
         Diag.log("ig heart: " + (if (home != null && click(home)) "to Home, then notifications" else "Home button not found"))
         handler.postDelayed({
@@ -2262,7 +2415,11 @@ class BlockerService : AccessibilityService() {
     private fun openInstagramNotifications(firstTry: Boolean) {
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         if (root?.packageName?.toString() != IG) return
-        if (firstTry) igHopUntil = maxOf(igHopUntil, SystemClock.uptimeMillis() + 4_000)
+        if (firstTry) {
+            igHopUntil = maxOf(igHopUntil, SystemClock.uptimeMillis() + 8_000)
+            if (igReturnTo == null) igReturnTo = igLastTab ?: "direct"
+            igOtherTabAt = 0L
+        }
 
         // 0. Instagram's heart button by its id (seen on a real device: "notification").
         val known = try { root.findAccessibilityNodeInfosByViewId("$IG:id/notification")?.firstOrNull() } catch (_: Exception) { null }
@@ -2861,6 +3018,10 @@ class BlockerService : AccessibilityService() {
         /** Instagram's story viewer. */
         private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
         private const val OPEN_GRACE_MS = 1_200L
+        /** How long the whole screen is covered when one of the apps is opened. */
+        private const val ENTRY_MS = 5_000L
+        /** Back in front sooner than this after being covered over: not a fresh opening. */
+        private const val ENTRY_AWAY_MS = 2_500L
         private const val SMALL_WINDOW_MS = 900L
         private const val SLOW_DELAY_MS = 500L
         /** Home seen this soon after another tab: it was reached by Back, not by opening the app. */

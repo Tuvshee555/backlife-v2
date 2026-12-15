@@ -22,7 +22,7 @@ exit /b
 #   5. Shorts, Reels and TikTok: blocked by browser policy when typed or opened as a link,
 #      and a small watcher in your own session ("BackLife Watch") closes the tab when one
 #      is reached by clicking around inside YouTube, Instagram or Facebook. The watcher also
-#      closes YouTube tabs about the banned topics (chess, gaming).
+#      closes YouTube tabs about the banned topics (football, basketball, gaming but not chess).
 #   6. The BackLife browser extension (tools/pc/ext, carried inside this file) gives
 #      YouTube, Instagram and Facebook the phone app's rules: no Home feed, no Shorts or
 #      Reels, no suggestions, no Liked videos, banned topics, closed at night. It is written
@@ -646,6 +646,7 @@ $Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'fire
 
 # The same word lists as the phone app and the extension, written by tools/topics.py.
 # >>> lists (written by tools/topics.py; do not edit here)
+$Sports = '\b(football|footballers?|soccer|futbol|premier league|champions league|europa league|la liga|serie a|bundesliga|ligue 1|uefa|fifa|world cup|euro 20[0-9][0-9]|copa america|ballon d''?or|el clasico|match highlights|all goals|goals and highlights|transfer news|messi|ronaldo|cristiano|neymar|mbappe|haaland|bellingham|vinicius|lamine yamal|mo salah|de bruyne|harry kane|lewandowski|modric|benzema|zidane|maradona|guardiola|mourinho|klopp|ancelotti|real madrid|fc barcelona|barca|manchester united|man united|man utd|manchester city|man city|liverpool fc|arsenal fc|chelsea fc|tottenham|bayern|psg|juventus|inter milan|ac milan|atletico madrid|dortmund|nfl|super bowl|touchdowns?|quarterbacks?|basketball|nba|wnba|euroleague|fiba|march madness|slam dunk|dunks?|lebron|steph(en)? curry|kobe bryant|michael jordan|giannis|jokic|doncic|kevin durant|wembanyama|lakers|celtics|knicks|golden state warriors|chicago bulls)\b'
 $Chess = '\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen''?s gambit|king''?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b'
 $Gaming = '\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur''?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b'
 # <<< lists
@@ -663,8 +664,8 @@ function Log([string]$m) {
 
 function Get-Topic([string]$text) {
     $t = "$text".ToLowerInvariant()
-    if ($t -match $Chess) { return 'chess' }
-    if ($t -match $Gaming) { return 'gaming' }
+    if ($t -match $Sports) { return 'sports' }
+    if (($t -match $Gaming) -and ($t -notmatch $Chess)) { return 'gaming' }
     return $null
 }
 
@@ -1005,14 +1006,17 @@ $ExtFiles['common.js'] = @'
 
   // ---- topics: the same word lists as Topics.kt on the phone, written by tools/topics.py
   // >>> lists (written by tools/topics.py; do not edit here)
+  var SPORTS = /\b(football|footballers?|soccer|futbol|premier league|champions league|europa league|la liga|serie a|bundesliga|ligue 1|uefa|fifa|world cup|euro 20[0-9][0-9]|copa america|ballon d'?or|el clasico|match highlights|all goals|goals and highlights|transfer news|messi|ronaldo|cristiano|neymar|mbappe|haaland|bellingham|vinicius|lamine yamal|mo salah|de bruyne|harry kane|lewandowski|modric|benzema|zidane|maradona|guardiola|mourinho|klopp|ancelotti|real madrid|fc barcelona|barca|manchester united|man united|man utd|manchester city|man city|liverpool fc|arsenal fc|chelsea fc|tottenham|bayern|psg|juventus|inter milan|ac milan|atletico madrid|dortmund|nfl|super bowl|touchdowns?|quarterbacks?|basketball|nba|wnba|euroleague|fiba|march madness|slam dunk|dunks?|lebron|steph(en)? curry|kobe bryant|michael jordan|giannis|jokic|doncic|kevin durant|wembanyama|lakers|celtics|knicks|golden state warriors|chicago bulls)\b/;
   var CHESS = /\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen'?s gambit|king'?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b/;
   var GAMING = /\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur'?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b/;
   // <<< lists
-  // "chess", "gaming" or null
+  // Chess is allowed, and excuses a video from the gaming list.
+  BL.isChess = function (text) { return CHESS.test(String(text || '').toLowerCase()); };
+  // "sports", "gaming" or null
   BL.banned = function (text) {
     var t = String(text || '').toLowerCase();
-    if (CHESS.test(t)) return 'chess';
-    if (GAMING.test(t)) return 'gaming';
+    if (SPORTS.test(t)) return 'sports';
+    if (GAMING.test(t) && !CHESS.test(t)) return 'gaming';
     return null;
   };
 
@@ -1241,7 +1245,7 @@ $ExtFiles['manifest.json'] = @'
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
   "icons": {
     "16": "icon16.png",
@@ -1468,7 +1472,7 @@ $ExtFiles['yt.js'] = @'
   });
 
   function ban(topic) {
-    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone.', YOU, 'Back to You');
+    BL.block(topic.charAt(0).toUpperCase() + topic.slice(1) + ' videos are off', 'Same list as on your phone. Chess is fine.', YOU, 'Back to You');
   }
 
   // The video being played, by what the player knows about it (see yt-main.js).
@@ -1478,8 +1482,8 @@ $ExtFiles['yt.js'] = @'
     if (!v || !current || v.id !== current || judged === v.id || BL.blocked()) return;
     var text = [v.title, v.author, (v.keywords || []).join(' | ')].join(' | ');
     var topic = BL.banned(text);
-    // YouTube's own "Gaming" category counts too, whatever the title says.
-    if (!topic && v.category === 'Gaming') topic = 'gaming';
+    // YouTube's own "Gaming" category counts too, unless it is chess, which is filed there.
+    if (!topic && v.category === 'Gaming' && !BL.isChess(text)) topic = 'gaming';
     if (topic) ban(topic); else judged = v.id;
   });
 
@@ -1733,7 +1737,7 @@ function Turn-On {
         Write-Host ''
         Write-Host '  This blocks adult sites on this whole computer, for every browser and every'
         Write-Host '  Windows user. It also closes YouTube Shorts, Instagram and Facebook Reels,'
-        Write-Host '  TikTok, and YouTube videos about chess or gaming.'
+        Write-Host '  TikTok, and YouTube videos about football, basketball or gaming (chess is fine).'
         Write-Host '  YouTube, Instagram and Facebook get the phone rules through the BackLife browser'
         Write-Host '  extension, which you add to your browser once (shown after this). Incognito goes.'
         Write-Host '  It puts itself back if changed. To turn it off you have to ask here and then'

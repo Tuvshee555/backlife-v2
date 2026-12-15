@@ -36,7 +36,7 @@ workflow and attached to the `latest` release).
 
   TikTok is covered completely.
 
-  It also closes videos on a fixed list of topics (gaming and chess), and all
+  It also closes videos on a fixed list of topics (video games, football and basketball), and all
   three sites are closed between 22:00 and 06:00.
 
   There are no settings, on purpose: the rules are fixed, so there is nothing to switch
