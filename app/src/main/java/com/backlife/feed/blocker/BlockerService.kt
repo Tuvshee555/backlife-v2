@@ -108,6 +108,7 @@ class BlockerService : AccessibilityService() {
         clearCovers()
         dropFloat()
         dropShadeGuard()
+        dropEntry()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -189,6 +190,9 @@ class BlockerService : AccessibilityService() {
             val touched = stateChange || t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SELECTED
             val ytScroll = pkg == YT && t == AccessibilityEvent.TYPE_VIEW_SCROLLED
             if (pkg == YT && (touched || ytScroll)) ytDirty = true
+            // The list of reels moving under the cover over a sent reel (a swipe that got
+            // through along an edge): that is no longer the reel that was sent.
+            if (pkg == IG && igSentReel && t == AccessibilityEvent.TYPE_VIEW_SCROLLED && now - igShieldAt > 1_500) igSentScrolled = true
             scheduleCheck(urgent = touched || ytScroll)
             return
         }
@@ -199,7 +203,7 @@ class BlockerService : AccessibilityService() {
         if (pkg != null && pkg in homePkgs && t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val name = (event.contentDescription ?: event.text?.joinToString(" "))?.toString()?.trim()?.lowercase()
             val target = HOME_LABELS[name]
-            if (target != null && !NightBlock.isNight()) showEntry(target)
+            if (target != null && !NightBlock.isNight()) showEntry(target, fromTap = true)
             if (target != null && covers.isEmpty() && !NightBlock.isNight()) {
                 val put = loadTemplate(target)
                 if (put != null) {
@@ -450,7 +454,11 @@ class BlockerService : AccessibilityService() {
             // the opening pause. See showEntry().
             val seen = lastFront[pkg] ?: 0L
             lastFront[pkg] = now
-            if (justOpened && !small && now - seen > ENTRY_AWAY_MS) showEntry(pkg)
+            if (justOpened && now - seen > ENTRY_AWAY_MS) entryOwed = pkg
+            if (entryOwed == pkg && !small) {
+                entryOwed = null
+                showEntry(pkg)
+            }
             currentPkg = pkg
             if (justOpened) graceUntil = maxOf(graceUntil, now + OPEN_GRACE_MS)
             if (justOpened) {
@@ -668,6 +676,7 @@ class BlockerService : AccessibilityService() {
 
     private fun remember() {
         val pkg = currentPkg ?: return
+        lastFront[pkg] = SystemClock.uptimeMillis() // it was in front until now
         // On the way out an app first reports an empty screen, which wipes the live covers.
         // What counts is what was up until a moment ago.
         val recent = lastShown[pkg]
@@ -694,6 +703,8 @@ class BlockerService : AccessibilityService() {
         }
         remember()
         currentPkg = null
+        entryOwed = null
+        igReturnTo = null
         dropShadeGuard()
         shadeMode = false
         smallMode = false
@@ -1111,7 +1122,7 @@ class BlockerService : AccessibilityService() {
         // A full cover lies over the very tab the colour is read from: the reading would be
         // of the cover itself.
         val fullCoverUp = covers.keys.any { it.endsWith("feed_full") }
-        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling && !fullCoverUp && !shadeMode) {
+        if (sampleFrom != null && Build.VERSION.SDK_INT >= 30 && !sampling && !fullCoverUp && !shadeMode && entryView == null) {
             val now = SystemClock.uptimeMillis()
             val fails = (sampleFails[pkg] ?: 0).coerceAtMost(9)
             val wait = if (known != null) 10 * 60_000L else (1_500L shl fails).coerceAtMost(10 * 60_000L)
@@ -1151,7 +1162,7 @@ class BlockerService : AccessibilityService() {
                             ).filter { (x, y) -> x in 0 until soft.width && y in 0 until soft.height }
                                 .map { (x, y) -> soft.getPixel(x, y) or 0xFF000000.toInt() }
                             val best = points.groupingBy { it }.eachCount().maxByOrNull { it.value }
-                            val stillThere = lastSignature == screenThen && currentPkg == pkg && !shadeMode && covers.keys.none { it.endsWith("feed_full") }
+                            val stillThere = lastSignature == screenThen && currentPkg == pkg && !shadeMode && entryView == null && covers.keys.none { it.endsWith("feed_full") }
                             // Trust it only if nearly every point agrees and the screen is the
                             // one that was asked about.
                             val color = if (best != null && best.value >= 4 && stillThere) best.key else null
@@ -1321,6 +1332,7 @@ class BlockerService : AccessibilityService() {
     }
 
     private var addedCover = false
+    private var shieldBackAt = 0L
 
     // ------------------------------------------------------------------ the opening pause
     //
@@ -1334,6 +1346,8 @@ class BlockerService : AccessibilityService() {
     private var entryPkg: String? = null
     private var entryUntil = 0L
     private var entryStarted = 0L
+    private var entryOwed: String? = null
+    private var entryFromTap = false
     private val lastFront = HashMap<String, Long>()
 
     private val entryTick = object : Runnable {
@@ -1347,9 +1361,9 @@ class BlockerService : AccessibilityService() {
                     return
                 }
                 // The app was not opened after all, or was left again: nothing to pause for.
-                if (now - entryStarted > 1_500) {
+                if (now - entryStarted > (if (entryFromTap) 3_200 else 1_500)) {
                     val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
-                    if (front != null && front != entryPkg && front != SYSTEM_UI) {
+                    if ((front != null && front != entryPkg && front != SYSTEM_UI) || keyguardUp()) {
                         dropEntry()
                         return
                     }
@@ -1368,9 +1382,10 @@ class BlockerService : AccessibilityService() {
         return "BackLife\n\nOpening in $left"
     }
 
-    private fun showEntry(pkg: String) {
+    private fun showEntry(pkg: String, fromTap: Boolean = false) {
         if (entryView != null && entryPkg == pkg) return // already counting for this app
         dropEntry()
+        entryFromTap = fromTap
         val now = SystemClock.uptimeMillis()
         entryPkg = pkg
         entryStarted = now
@@ -1400,7 +1415,7 @@ class BlockerService : AccessibilityService() {
             wm.addView(v, coverParams(full))
             val old = entryView
             entryView = v
-            if (old != null) try { wm.removeViewImmediate(old) } catch (_: Throwable) {}
+            if (old != null) handler.postDelayed({ try { wm.removeViewImmediate(old) } catch (_: Throwable) {} }, 120)
         } catch (e: Throwable) {
             Diag.log("opening pause could not be shown: $e")
         }
@@ -1456,7 +1471,17 @@ class BlockerService : AccessibilityService() {
                 addView(
                     pill("\u2039  Back").apply {
                         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setOnClickListener { try { Diag.log("sent reel: Back pressed -> " + back()) } catch (e: Throwable) { Diag.log("back failed: $e") } }
+                        setOnClickListener {
+                            try {
+                                val t = SystemClock.uptimeMillis()
+                                if (t - shieldBackAt > 700) { // a double tap is still one Back
+                                    shieldBackAt = t
+                                    Diag.log("sent reel: Back pressed -> " + back())
+                                }
+                            } catch (e: Throwable) {
+                                Diag.log("back failed: $e")
+                            }
+                        }
                     },
                     android.widget.FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.START).apply {
                         topMargin = (10 * d).toInt()
@@ -2219,14 +2244,25 @@ class BlockerService : AccessibilityService() {
         val nowChat = SystemClock.uptimeMillis()
         if (byId(root, IG, "row_thread_composer_edittext") != null) igChatAt = nowChat
         val sentReel = viewer != null && (igSentReel || nowChat - igChatAt < 3_000)
-        if (sentReel != igSentReel) Diag.log(if (sentReel) "ig: reel opened from a chat -> allowed, shielded" else "ig: sent reel closed")
+        if (sentReel != igSentReel) {
+            Diag.log(if (sentReel) "ig: reel opened from a chat -> allowed, shielded" else "ig: sent reel closed")
+            igShieldAt = nowChat
+            igSentScrolled = false
+        }
         igSentReel = sentReel
+        if (sentReel && igSentScrolled) {
+            igSentScrolled = false
+            igSentReel = false
+            igChatAt = 0L
+            act(IG, "ig:sent-reel(scrolled on)") { back() }
+            return
+        }
         if (sentReel && !smallMode) {
             note("ig sent reel")
             val r = Rect()
             root.getBoundsInScreen(r)
             r.top = maxOf(r.top, statusBarHeight())
-            r.bottom -= (24 * resources.displayMetrics.density).toInt() // the home gesture starts down there
+            r.bottom -= (20 * resources.displayMetrics.density).toInt() // the home gesture starts down there
             setCovers(mapOf("ig:reel_shield" to r), 0)
             return
         }
@@ -2263,6 +2299,9 @@ class BlockerService : AccessibilityService() {
             if (sel == "feed") {
                 val marker = FEED_IDS.firstOrNull { byId(root, IG, it) != null }
                 val back = marker == null && hasBack(root)
+                // The notifications page is up: the heart's trip through Home is over, so
+                // coming back to Home from here is acted on at once.
+                if (back && igReturnTo != null) igHopUntil = 0L
                 detail = " feedMarker=${marker ?: "-"} back=$back"
                 if (!back && tabBarTop != null) {
                     val top = statusBarHeight()
@@ -2302,19 +2341,21 @@ class BlockerService : AccessibilityService() {
         if (sel == "search" || sel == "direct" || sel == "profile") {
             igOtherTabAt = nowIg
             igLastTab = sel
+            // Another tab was chosen straight from notifications: nothing to return to.
+            if (igReturnTo != null && nowIg - igHeartAt > 1_500) igReturnTo = null
         }
         if (sel == "feed" && viewer == null && "ig:feed_content" in wanted && nowIg > igHopUntil) {
             val returnTo = igReturnTo
             if (returnTo != null) {
                 // Back from notifications, which were reached through Home by the heart: to
                 // the tab the heart was tapped on, not out of the app and not always Messages.
-                igReturnTo = null
                 val tab = when (returnTo) {
                     "search" -> search
                     "profile" -> profile
                     else -> direct
                 }
                 act(IG, "ig:home(after notifications)->$returnTo") {
+                    igReturnTo = null // only once it is acted on (a look skipped by the cooldown tries again)
                     if (tab != null && click(tab)) "tapped $returnTo" else goToInstagramMessages(root, direct)
                 }
             } else if (nowIg - igOtherTabAt < TAB_BACK_MS) {
@@ -2356,6 +2397,10 @@ class BlockerService : AccessibilityService() {
     /** The tab last seen selected, and the one to go back to after a look at notifications. */
     private var igLastTab: String? = null
     private var igReturnTo: String? = null
+    private var igHeartAt = 0L
+    /** When the cover over a sent reel went up, and whether the reel list has moved since. */
+    private var igShieldAt = 0L
+    private var igSentScrolled = false
     /** When an open chat was last on screen. */
     private var igChatAt = 0L
     private var igSentReel = false
@@ -2399,6 +2444,7 @@ class BlockerService : AccessibilityService() {
         // straight after a tab otherwise reads as "Back was pressed, leave the app", which
         // is what threw a quick look at notifications out of Instagram.
         igReturnTo = igLastTab ?: "direct"
+        igHeartAt = SystemClock.uptimeMillis()
         igOtherTabAt = 0L
         val home = byId(root, IG, "feed_tab")
         Diag.log("ig heart: " + (if (home != null && click(home)) "to Home, then notifications" else "Home button not found"))
@@ -2417,7 +2463,10 @@ class BlockerService : AccessibilityService() {
         if (root?.packageName?.toString() != IG) return
         if (firstTry) {
             igHopUntil = maxOf(igHopUntil, SystemClock.uptimeMillis() + 8_000)
-            if (igReturnTo == null) igReturnTo = igLastTab ?: "direct"
+            if (igReturnTo == null) {
+                igReturnTo = igLastTab ?: "direct"
+                igHeartAt = SystemClock.uptimeMillis()
+            }
             igOtherTabAt = 0L
         }
 
