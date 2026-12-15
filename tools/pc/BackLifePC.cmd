@@ -23,6 +23,8 @@ exit /b
 #      and a small watcher in your own session ("BackLife Watch") closes the tab when one
 #      is reached by clicking around inside YouTube, Instagram or Facebook. The watcher also
 #      closes YouTube tabs about the banned topics (football, basketball, gaming but not chess).
+#      In any browser it also closes a search for adult terms, and the pictures and videos
+#      tabs of search engines, which show thumbnails even when the sites are filtered.
 #   6. The BackLife browser extension (tools/pc/ext, carried inside this file) gives
 #      YouTube, Instagram and Facebook the phone app's rules: no Home feed, no Shorts or
 #      Reels, no suggestions, no Liked videos, banned topics, closed at night. It is written
@@ -669,6 +671,61 @@ function Get-Topic([string]$text) {
     return $null
 }
 
+# ---- adult searches and picture search, in any browser
+# The DNS filter keeps adult sites from loading, but a search still lists them, and the
+# pictures tab of a search engine shows thumbnails. The phone app closes both (AdultLock.kt,
+# Sites.kt); this is the same for the computer. The word lists are the phone's.
+$AdultParts = @(
+    'porn', 'xvideos', 'xnxx', 'xhamster', 'redtube', 'youporn', 'spankbang', 'eporner', 'tube8.', 'youjizz', 'brazzers', 'onlyfans',
+    'fansly', 'chaturbate', 'stripchat', 'bongacams', 'cam4.', 'myfreecams', 'livejasmin', 'rule34', 'nhentai', 'hanime.', 'hentai', 'e621.',
+    'motherless.', 'tnaflix', 'beeg.com', 'thumbzilla', 'erome.', 'fapello', 'coomer.', 'nsfw', 'blowjob', 'handjob', 'cumshot', 'creampie',
+    'gangbang', 'deepthroat', 'camgirl', 'masturbat', 'sexvid', 'sextube', 'sexcam', 'doujin', 'ahegao', 'futanari', 'oppai', 'gelbooru',
+    'danbooru', 'sankaku', 'literotica', 'camwhores', 'bukkake', 'titjob', 'upskirt', 'cameltoe', 'stepmom', 'stepsis', 'stepsister', 'stepdaughter',
+    'uncensored', 'softcore', 'stripper', 'striptease', 'r-18', 'playboy'
+)
+$AdultWords = @(
+    'sex', 'sexy', 'sexo', 'xxx', 'nude', 'nudes', 'nudity', 'naked', 'boobs', 'tits', 'pussy', 'milf',
+    'anal', 'fuck', 'fucking', 'fap', 'orgasm', 'erotic', 'erotica', 'fetish', 'bdsm', 'slut', 'whore', 'horny',
+    'ecchi', 'lewd', 'topless', 'threesome', 'jav', 'r18', 'smut', 'incest', 'loli', 'shota', 'harem', 'succubus',
+    'escort', 'escorts', 'busty', 'booty', 'thicc', 'onlyfan', 'xxxx', 'sexual'
+)
+$SearchKeys = @('q', 'query', 'search_query', 'p', 'text', 'k', 'wd', 'search', 'keyword', 'keywords', 's')
+
+# An address that names an adult site or term, or a search for one. The site's name and the
+# words searched for are checked word by word; the rest of the address only for the parts
+# that are unmistakable inside a longer word ("porn", "hentai"...), so that a shop's
+# "nude-heels" or an article on "sex-education" is not closed for its page name.
+function Test-Explicit([string]$site, [string]$path, [string]$query) {
+    $all = ($site + $path + '?' + $query)
+    try { $all = [Uri]::UnescapeDataString($all.Replace('+', ' ')) } catch { }
+    foreach ($part in $AdultParts) { if ($all.Contains($part)) { return $true } }
+    $words = @($site -split '[^a-z0-9]+')
+    foreach ($pair in ($query -split '&')) {
+        $eq = $pair.IndexOf('=')
+        if ($eq -lt 1) { continue }
+        if ($SearchKeys -notcontains $pair.Substring(0, $eq)) { continue }
+        $value = $pair.Substring($eq + 1)
+        try { $value = [Uri]::UnescapeDataString($value.Replace('+', ' ')) } catch { }
+        $words += @($value -split '[^a-z0-9]+')
+    }
+    foreach ($w in $words) { if ($w -and ($AdultWords -contains $w)) { return $true } }
+    return $false
+}
+
+# The pictures or videos tab of a search engine.
+function Test-MediaSearch([string]$address) {
+    foreach ($rx in @(
+        '(^|\.)google\.[a-z.]+/.*[?&](tbm=(isch|vid)|udm=(2|7))(&|#|$)',
+        '(^|\.)google\.[a-z.]+/(imghp|videohp)',
+        '(^|\.)bing\.com/(images|videos)',
+        '(^|\.)duckduckgo\.com/.*[?&]iax?=(images|videos)',
+        '(^|\.)yandex\.[a-z.]+/(images|video)',
+        '(^|\.)(images|video)\.search\.yahoo\.com',
+        '(^|\.)search\.brave\.com/(images|videos)'
+    )) { if ($address -match $rx) { return $true } }
+    return $false
+}
+
 # The BackLife extension ends the title of every page it runs on with " ~" (common.js).
 # The browser then adds its own name after it: "... - YouTube ~ - Google Chrome".
 function Test-Marked([string]$title) { return ("$title" -match ' ~( [-\u2014] |$)') }
@@ -703,6 +760,10 @@ function Get-Verdict([string]$url, [string]$title) {
     }
     function On([string]$d) { return (($site -eq $d) -or $site.EndsWith('.' + $d)) }
 
+    if ($site) {
+        if (Test-Explicit $site $path $query) { return 'adult' }
+        if (Test-MediaSearch $u) { return 'media-search' }
+    }
     $marked = Test-Marked $title
     if (On 'tiktok.com') { return 'tiktok' }
     if (On 'youtube.com') {
@@ -946,6 +1007,7 @@ while ($true) {
                 if (-not $sent) { [System.Windows.Forms.SendKeys]::SendWait('^w') }
                 $lastClose = Get-Date
                 $where = "$($s.Url)"
+                if ($s.Verdict -eq 'adult') { $where = ($where -replace '^[a-z]+://', '') -replace '[/?#].*$', '' } # the site only, not what was searched
                 if ($where.Length -gt 70) { $where = $where.Substring(0, 70) }
                 Log ($(if ($sent) { 'sent a tab to the extensions page (' } else { 'closed a tab (' }) + $s.Verdict + ') ' + $s.Proc + ' ' + $where)
                 # Say why, or a tab that keeps closing looks like a broken browser. Not often.

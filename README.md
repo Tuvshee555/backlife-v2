@@ -97,6 +97,11 @@ report (layout and decisions, on-screen text masked) for fixing them.
   will not close after eight tries, the earlier behaviour takes over: covers down, the app
   beneath found in the list of windows and still checked by short rules (Home page left by
   tapping, Home pressed at night).
+- **The opening pause.** For 5 seconds after one of the apps comes to the front (having
+  been away more than a moment), and from the instant its icon is tapped, the whole screen
+  is covered ("Opening in 5"). Everything the service does comes a moment after the app
+  draws; that moment was enough to pull the shade or start a scroll. The usual work goes on
+  beneath, so when the pause lifts the app is already where it is allowed to be.
 - **Small windows:** a watched app in a floating window or split screen reports its contents
   at full size and merely shifted, so covers land in the wrong place. No covers are drawn
   there; any screen that would need one (a tab bar, a video page) is sent Back until the app
@@ -123,15 +128,21 @@ endless reels behind it; Back, which is the system's, still works. Any other ree
 
 ## Banned topics
 
-YouTube videos and searches about chess, and about gaming of any kind, are closed. The word
-lists are in `tools/topics.py`, which writes them into the phone app (`blocker/Topics.kt`),
-the browser extension and the computer's watcher; the example titles in
-`tools/topics_cases.json` are run against all three. (Manhwa and similar recap videos were on
-the list for a while and were taken off again at the owner's request.)
+YouTube videos and searches about football (both kinds) and basketball, and about gaming of
+any kind except chess, are closed. The word lists are in `tools/topics.py`, which writes them
+into the phone app (`blocker/Topics.kt`), the browser extension and the computer's watcher;
+the example titles in `tools/topics_cases.json` are run against all three.
 
-- **chess:** the game, its sites, openings and well-known players.
+- **sports:** football and basketball: the words, leagues, clubs, players. Ordinary words
+  that are also a club or a player ("arsenal", "chelsea", "curry") are left out or tied to
+  another word.
 - **gaming:** the word itself, game titles, and for Counter-Strike and Valorant the
   players, teams and tournaments, since those videos rarely name the game.
+- **chess is allowed.** Its words close nothing; they excuse a video from the gaming list,
+  where titles ("chess gameplay") and YouTube's own category often file it.
+
+(Chess was banned for a while, and manhwa before that; both were taken off again at the
+owner's request.)
 
 On the phone it goes by the video's title and channel name (the first two entries of the
 list under the player) and the search box. A video that names none of the words gets
@@ -185,6 +196,12 @@ over adb from a computer. Screen detection goes by English wording.
 - Chrome, Edge, Brave, Vivaldi and Firefox are told by policy not to use their own private
   DNS or an extension's proxy. They then say "managed by your organization".
 - The best-known sites are also blocked in the hosts file.
+- **Adult searches, in any browser.** The watcher (below) also closes a tab whose address
+  is a search for adult terms or names an adult site, and the pictures and videos tabs of
+  search engines: the DNS filter keeps the sites from loading, but a search still lists
+  them and shows thumbnails. Same word lists as the phone (`AdultLock.kt`); the searched
+  words and the site's name are matched word by word, the rest of an address only for
+  parts that are unmistakable ("porn", "hentai"), so a shop's "nude-heels" stays open.
 - A scheduled task, "BackLife Guard", runs as SYSTEM every 2 minutes and at startup and puts
   all of it back. Its log is `C:\ProgramData\BackLife\guard.log`.
 - **Shorts, Reels, TikTok.** TikTok is blocked outright. The Shorts and Reels addresses are
@@ -222,7 +239,7 @@ over adb from a computer. Screen detection goes by English wording.
   It was tested here in Chromium against the live sites (signed out) and by simulating
   videos with different tags; it was modelled on how the "North" extension works.
 - **Banned topics.** On a page without the extension's mark, the watcher still closes
-  YouTube tabs whose title or search is about chess or gaming. Its log is
+  YouTube tabs whose title or search is about football, basketball or gaming. Its log is
   `%LOCALAPPDATA%\BackLife\watch.log`; menu choice 5 shows what it reads from a browser.
 - To turn it off: choose 3, wait 7 days by internet time; the guard then removes everything.
 
