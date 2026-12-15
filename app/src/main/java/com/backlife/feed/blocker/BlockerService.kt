@@ -262,7 +262,7 @@ class BlockerService : AccessibilityService() {
                 pkg in browserApps -> true
                 !lock -> false
                 pkg in bypassApps -> true
-                pkg in homePkgs -> stateChange // only when a dialog opens, not on every swipe
+                pkg in homePkgs -> true // its uninstall question can be drawn inside the same window, with no new window to announce it
                 pkg in AdultLock.SETTINGS_APPS -> true
                 else -> false
             }
@@ -659,9 +659,23 @@ class BlockerService : AccessibilityService() {
         val mine = texts(APP_LABEL)
         if (mine.isEmpty()) return null
         // A question that names this app: "Uninstall BackLife Feed?", "Stop BackLife Feed?"...
-        if (mine.any { it.contains("uninstall", true) || it.contains("Stop $APP_LABEL", true) || it.contains("Use $APP_LABEL", true) }) {
+        if (mine.any {
+                it.contains("uninstall", true) || it.contains("delete", true) || it.contains("remove", true) ||
+                    it.contains("Stop $APP_LABEL", true) || it.contains("Use $APP_LABEL", true)
+            }
+        ) {
             return "names-this-app"
         }
+        // An uninstall question that shows this app's name on its own line, with the verb only
+        // on a button: an "Uninstall" / "Delete" button next to "Cancel", wherever it is asked
+        // (the home screen included). The app was uninstalled once through a screen the rules
+        // above did not know.
+        val confirm = listOf("Uninstall", "Delete", "Remove", "Uninstall app", "OK").any { exact(it) } && exact("Cancel")
+        if (confirm && (listOf("Uninstall", "Delete", "Remove", "Uninstall app").any { exact(it) } || has("uninstall"))) {
+            return "uninstall-question"
+        }
+        // A list of apps to tick and uninstall together, with this app ticked.
+        if (tickedInList(root)) return "ticked-for-uninstall"
         return when {
             // The system's uninstall question. Installing an update shows the name too and
             // must stay possible, so the word "uninstall" has to be there.
@@ -672,6 +686,30 @@ class BlockerService : AccessibilityService() {
             // This app's info page.
             else -> if (has("Force stop") || exact("Uninstall") && exact("Clear data")) "app-info" else null
         }
+    }
+
+    /** Is this app's row in a list ticked (a checkbox near its name)? */
+    private fun tickedInList(root: AccessibilityNodeInfo): Boolean {
+        val rows = try { root.findAccessibilityNodeInfosByText(APP_LABEL) } catch (_: Exception) { null } ?: return false
+        for (n in rows.take(4)) {
+            // up to the row that holds the name, then anything checkable inside it
+            var row: AccessibilityNodeInfo? = n
+            repeat(3) { row = try { row?.parent } catch (_: Exception) { null } ?: row }
+            val top = row ?: continue
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(top)
+            var seen = 0
+            while (queue.isNotEmpty() && seen < 40) {
+                val c = queue.removeFirst()
+                seen++
+                if (c.isCheckable && c.isChecked) return true
+                for (i in 0 until c.childCount) {
+                    val k = try { c.getChild(i) } catch (_: Exception) { null } ?: continue
+                    queue.add(k)
+                }
+            }
+        }
+        return false
     }
 
     private fun remember() {

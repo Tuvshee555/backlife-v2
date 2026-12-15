@@ -266,5 +266,7 @@ object AdultLock {
     val SETTINGS_APPS = setOf(
         "com.android.settings", "com.miui.securitycenter", "com.google.android.packageinstaller",
         "com.android.packageinstaller", "com.miui.packageinstaller", "com.miui.home", "com.mi.android.globallauncher",
+        // Xiaomi's other doors to uninstalling: its installer for the global ROM and the cleaner.
+        "com.miui.global.packageinstaller", "com.miui.cleanmaster", "com.miui.cleaner",
     )
 }
