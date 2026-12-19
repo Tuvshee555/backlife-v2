@@ -79,24 +79,18 @@ report (layout and decisions, on-screen text masked) for fixing them.
   the Google app and other search apps, and anything installed that offers to open a web
   link) is sent to the home screen from 22:00 to 06:00. Added after the filter was got
   around at night by searching for titles by name: a filtered search still finds something.
-- **No notification shade over these apps.** Pulling the shade or quick settings down makes
-  it the window in use, while the app stays on screen beneath it; the covers, which are
-  drawn above the shade, would have to come off, and what they hide would be there to watch
-  for as long as the shade is held half open. So over Instagram, YouTube and Facebook the
-  shade is closed the moment it opens (the system's own "dismiss notification shade"
-  request; Back as well, but only where the window's title says it is the shade or the
-  control centre, so the power menu is never closed by it) and the covers stay up
-  meanwhile. Brightness and notifications are reached from the home screen.
-  Closing it after the fact was felt as slow, so there are two more parts. First, an
-  invisible strip over the status bar swallows touches while one of these apps is in front
-  and upright: the swipe that pulls the shade starts on the status bar, and a touch that
-  lands on the strip never reaches it, so the shade does not start to open. Second, any
-  event from the shade (not only its announcing itself as a window, which comes when it is
-  already open) triggers the check, and the watchdog no longer takes the shade in front
-  for "the app was left", which used to pull the covers down before the shade was dealt with. If the shade
-  will not close after eight tries, the earlier behaviour takes over: covers down, the app
-  beneath found in the list of windows and still checked by short rules (Home page left by
-  tapping, Home pressed at night).
+- **The pull-down panel over these apps.** Pulling the notification shade or quick settings
+  down makes it the window in use, while the app stays on screen beneath it; the app's
+  covers, drawn above the panel, would hide the panel, and what they hide would show,
+  dimmed, below it. So over Instagram, YouTube and Facebook the panel may be used
+  (brightness, Wi-Fi...), but the app's covers come down and one solid cover goes over
+  everything below the panel's lowest control, following it as the panel is pulled (its
+  controls are read from the panel's window about every 90 ms). Tapping that cover folds the
+  panel away, as tapping the dimmed area would. If the panel cannot be read, it is closed
+  instead, as before (the system's "dismiss notification shade", Back where the window's
+  title says it is the shade); and if even that fails, the app beneath is still checked by
+  short rules. (An invisible strip over the status bar, which kept the panel from being
+  pulled at all, was used for a few days and is gone: the owner wanted the panel usable.)
 - **The opening pause.** For 5 seconds after one of the apps comes to the front (having
   been away more than a moment), and from the instant its icon is tapped, the whole screen
   is covered ("Opening in 5"). Everything the service does comes a moment after the app
