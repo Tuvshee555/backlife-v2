@@ -2,7 +2,7 @@ package com.backlife.feed.blocker
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.time.LocalTime
+import java.time.LocalDateTime
 
 class SitesTest {
     private fun blocked(vararg a: String) = a.forEach { assertEquals(it, true, Sites.blocked(it)) }
@@ -48,12 +48,31 @@ class SitesTest {
     }
 
     @Test fun nightHours() {
-        assertEquals(true, NightBlock.isNight(LocalTime.of(22, 0)))
-        assertEquals(true, NightBlock.isNight(LocalTime.of(23, 59)))
-        assertEquals(true, NightBlock.isNight(LocalTime.of(0, 0)))
-        assertEquals(true, NightBlock.isNight(LocalTime.of(5, 59)))
-        assertEquals(false, NightBlock.isNight(LocalTime.of(6, 0)))
-        assertEquals(false, NightBlock.isNight(LocalTime.of(21, 59)))
-        assertEquals(false, NightBlock.isNight(LocalTime.of(12, 0)))
+        // 2026-12-14 is a Monday, 2026-12-18 a Friday.
+        fun at(day: Int, h: Int, m: Int = 0) = LocalDateTime.of(2026, 12, day, h, m)
+        // weeknights: 22:00 to 06:00
+        assertEquals(true, NightBlock.isNight(at(14, 22, 0)))   // Monday 22:00
+        assertEquals(true, NightBlock.isNight(at(15, 0, 30)))   // Tuesday 00:30 (Monday night)
+        assertEquals(true, NightBlock.isNight(at(15, 5, 59)))
+        assertEquals(false, NightBlock.isNight(at(15, 6, 0)))
+        assertEquals(false, NightBlock.isNight(at(15, 21, 59)))
+        assertEquals(false, NightBlock.isNight(at(15, 12, 0)))
+        assertEquals(true, NightBlock.isNight(at(17, 23, 0)))   // Thursday 23:00
+        assertEquals(true, NightBlock.isNight(at(18, 0, 30)))   // Friday 00:30 is still Thursday night
+        // Friday, Saturday and Sunday nights: 01:00 to 06:00
+        assertEquals(false, NightBlock.isNight(at(18, 22, 0)))  // Friday 22:00
+        assertEquals(false, NightBlock.isNight(at(18, 23, 59)))
+        assertEquals(false, NightBlock.isNight(at(19, 0, 59)))  // Saturday 00:59 (Friday night)
+        assertEquals(true, NightBlock.isNight(at(19, 1, 0)))    // Saturday 01:00
+        assertEquals(true, NightBlock.isNight(at(19, 5, 59)))
+        assertEquals(false, NightBlock.isNight(at(19, 6, 0)))
+        assertEquals(false, NightBlock.isNight(at(19, 23, 0)))  // Saturday 23:00
+        assertEquals(true, NightBlock.isNight(at(20, 2, 0)))    // Sunday 02:00 (Saturday night)
+        assertEquals(false, NightBlock.isNight(at(20, 22, 30))) // Sunday 22:30
+        assertEquals(false, NightBlock.isNight(at(21, 0, 30)))  // Monday 00:30 (Sunday night)
+        assertEquals(true, NightBlock.isNight(at(21, 1, 0)))    // Monday 01:00
+        assertEquals(true, NightBlock.isNight(at(21, 22, 0)))   // Monday 22:00 again
+        assertEquals("01:00", NightBlock.startsTonight(at(18, 20, 0)))
+        assertEquals("22:00", NightBlock.startsTonight(at(21, 20, 0)))
     }
 }

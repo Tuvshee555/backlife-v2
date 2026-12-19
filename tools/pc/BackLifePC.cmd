@@ -1082,10 +1082,15 @@ $ExtFiles['common.js'] = @'
     return null;
   };
 
-  // ---- night: 22:00 to 06:00, as on the phone (NightBlock.kt)
-  BL.isNight = function () {
-    var h = new Date().getHours();
-    return h >= 22 || h < 6;
+  // ---- night, as on the phone (NightBlock.kt): 22:00 to 06:00, but from 01:00 on Friday,
+  // Saturday and Sunday nights. A night belongs to the evening it starts on.
+  BL.isNight = function (at) {
+    var d = at || new Date();
+    var m = d.getHours() * 60 + d.getMinutes();
+    if (m >= 6 * 60 && m < 22 * 60) return false; // daytime
+    var evening = m >= 22 * 60 ? d.getDay() : (d.getDay() + 6) % 7; // 0 Sunday ... 5 Friday, 6 Saturday
+    var late = evening === 5 || evening === 6 || evening === 0;
+    return late ? (m >= 60 && m < 6 * 60) : true;
   };
 
   // ---- a full-page cover, for a page that must not be seen
@@ -1172,8 +1177,8 @@ $ExtFiles['common.js'] = @'
     var on = false;
     var check = function () {
       var night = BL.isNight();
-      if (night && !on) { on = true; BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here from 22:00 to 06:00.'); }
-      if (night && on && !BL.blocked()) BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here from 22:00 to 06:00.');
+      if (night && !on) { on = true; BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here at night.'); }
+      if (night && on && !BL.blocked()) BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here at night.');
       if (!night && on) { on = false; BL.unblock(); }
       return night;
     };
@@ -1307,7 +1312,7 @@ $ExtFiles['manifest.json'] = @'
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
   "icons": {
     "16": "icon16.png",

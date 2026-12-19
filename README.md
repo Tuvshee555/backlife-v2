@@ -71,7 +71,9 @@ report (layout and decisions, on-screen text masked) for fixing them.
 
 ## Night block and small windows
 
-- **22:00 to 06:00** (fixed in `blocker/NightBlock.kt`): Instagram, YouTube and Facebook are
+- **22:00 to 06:00, and 01:00 to 06:00 on Friday, Saturday and Sunday nights** (fixed in
+  `blocker/NightBlock.kt` and, for the computer, in the extension's `common.js`; a night
+  belongs to the evening it starts on, so 00:30 on a Saturday is still Friday night): Instagram, YouTube and Facebook are
   sent to the home screen when opened and this app's own tabs show "Closed for the night".
   While the adult lock is on, the date/time settings screen is guarded, since the hours go by
   the phone's clock.
