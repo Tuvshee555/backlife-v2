@@ -244,13 +244,13 @@ class BlockerService : AccessibilityService() {
         // itself as a new window was slow: by then it was fully open. Any event from it is
         // enough to ask one cheap question, whether it is the window in use now.
         if (pkg == SYSTEM_UI && (currentPkg != null || covers.isNotEmpty() || entryView != null)) {
-            if (stateChange || now - shadeLookAt > 40) {
+            if ((stateChange || now - shadeLookAt > 40) && (stateChange || now - lastCheckAt > 100)) {
                 shadeLookAt = now
                 val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
-                if (front == SYSTEM_UI) {
+                if (front == SYSTEM_UI && !otherSystemWindow(now) && !keyguardUp()) {
                     // Cover first, look after: the look takes a moment, the cover does not.
                     val app = currentPkg ?: entryPkg
-                    if ((app == IG || app == YT || app == FB) && !keyguardUp()) holdForShade(app)
+                    if (app == IG || app == YT || app == FB) holdForShade(app)
                     checkNow()
                 }
             }
@@ -492,6 +492,9 @@ class BlockerService : AccessibilityService() {
             // The notification shade or quick settings over a watched app: the app is still on
             // screen beneath it, so it is still checked (see "the notification shade" below).
             if (pkg == SYSTEM_UI && now >= holdOffUntil) {
+                // The power menu, the volume panel, a screenshot...: not the pull-down panel,
+                // and nothing to do about them (the watchdog also arrives here, not only events).
+                if (otherSystemWindow(now)) return
                 val under = try { appUnderShade() } catch (e: Throwable) { Diag.log("shade lookup failed: $e"); null }
                 if (under != null) {
                     shadeMisses = 0
@@ -520,6 +523,7 @@ class BlockerService : AccessibilityService() {
             smallSince = 0L
             if (!holdingOptimistic()) leave()
             if (entryShade && pkg != null && pkg != SYSTEM_UI) dropEntry() // sent home: nothing to hold any more
+            if (pkg == SYSTEM_UI) handler.postDelayed({ scheduleCheck() }, 500) // still the system's window: look once more
             if (root != null && pkg != null) {
                 try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
                 if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat(pkg)
@@ -1405,7 +1409,7 @@ class BlockerService : AccessibilityService() {
                 if (entryShade) {
                     // Sent home: the cover has done its job, and must not sit over the home screen.
                     val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
-                    if (front != null && front in homePkgs) {
+                    if (front != null && front != SYSTEM_UI && front != entryPkg) {
                         dropEntry()
                         return
                     }
@@ -1453,7 +1457,9 @@ class BlockerService : AccessibilityService() {
             Diag.log("pull-down panel over $pkg: screen covered")
         } else {
             // Already covered (the opening pause, or an earlier sighting): it lasts at least
-            // until the panel has been gone for SHADE_HOLD_MS.
+            // until the panel has been gone for SHADE_HOLD_MS, and is dropped with it when the
+            // home screen comes (the opening pause, which waited for the app, would not be).
+            entryShade = true
             entryUntil = maxOf(entryUntil, now + SHADE_HOLD_MS)
         }
     }
@@ -1870,14 +1876,51 @@ class BlockerService : AccessibilityService() {
     private var shadeTryAt = 0L
     private var shadeTitle = ""
 
-    /** Is the phone showing the lock screen, or off? Then there is nothing to look at. */
+    /**
+     * Is the phone showing the lock screen, or off? Then there is nothing to look at. Also true
+     * for a moment after it was (the system's windows are still settling after an unlock).
+     */
     private fun keyguardUp(): Boolean = try {
+        val now = SystemClock.uptimeMillis()
         val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-        km.isKeyguardLocked || !pm.isInteractive
+        val up = km.isKeyguardLocked || !pm.isInteractive
+        if (up) keyguardAt = now
+        up || now - keyguardAt < 800
     } catch (_: Throwable) {
         true
     }
+
+    private var keyguardAt = 0L
+    private var otherAt = 0L
+    private var otherUntil = 0L
+
+    /**
+     * Is the system window in use something other than the pull-down panel: the power menu,
+     * the volume panel, a screenshot, a fingerprint prompt, a floating bubble? Those are left
+     * alone (no cover, no Home). Decided by the window's own title, once per sighting; the
+     * title is in the log ("shade over ...") so a panel mistaken for one of these shows.
+     */
+    private fun otherSystemWindow(now: Long): Boolean {
+        if (shadeMode) return false // already decided: it is the panel
+        if (now < otherUntil) return true
+        if (now - otherAt < 150) return false
+        otherAt = now
+        val title = try { windows?.firstOrNull { it.isActive }?.title?.toString() } catch (_: Throwable) { null } ?: return false
+        val t = title.lowercase()
+        val other = listOf("global", "power", "volume", "screenshot", "screen shot", "biometric", "fingerprint", "bubble", "pip",
+            "keyguard", "lockscreen", "assist", "toast", "recents").any { it in t }
+        if (other) {
+            otherUntil = now + 800
+            if (title != lastOtherTitle) {
+                lastOtherTitle = title
+                Diag.log("system window \"$title\" is in use over the app: left alone")
+            }
+        }
+        return other
+    }
+
+    private var lastOtherTitle = ""
 
     /** The watched app on screen under the shade, with its window's root, or null. */
     private fun appUnderShade(): Pair<String, AccessibilityNodeInfo>? {
@@ -1909,6 +1952,9 @@ class BlockerService : AccessibilityService() {
         }
         currentPkg = pkg
         startWatchdog()
+        // A systemui window that Home does not dismiss: after fifteen tries it is left alone
+        // (the cover then expires by itself) rather than pressed at for ever.
+        if (shadeTries > 15) return
         // Cover first, then deal with it. The cover does not depend on anything being read.
         holdForShade(pkg)
         // The panel is not allowed over these apps, by day or at night. What went wrong before:
@@ -1928,6 +1974,10 @@ class BlockerService : AccessibilityService() {
                 val ok = performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
                 Diag.log("shade: asked it to fold ($ok)")
             } else {
+                // The opening's grace periods would make the home screen's arrival look like part
+                // of the opening ("ignored") and keep the app's covers on it: end them.
+                graceUntil = 0L
+                optimisticUntil = 0L
                 val ok = performGlobalAction(GLOBAL_ACTION_HOME)
                 if (shadeTries <= 3 || shadeTries % 8 == 0) Diag.log("shade: attempt $shadeTries -> home ($ok)")
                 toastOnce(if (NightBlock.isNight()) "Closed until ${NightBlock.ENDS}" else "BackLife: no pull-down panel inside this app")
