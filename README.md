@@ -81,21 +81,23 @@ report (layout and decisions, on-screen text masked) for fixing them.
   the Google app and other search apps, and anything installed that offers to open a web
   link) is sent to the home screen from 22:00 to 06:00. Added after the filter was got
   around at night by searching for titles by name: a filtered search still finds something.
-- **No pull-down panel over these apps.** Pulling the notification shade or quick settings
-  down makes it the window in use, while the app stays on screen beneath it. Over Instagram,
+- **No pull-down panel over these apps.** Pulling the notification shade or the control
+  centre down makes it the window in use, while the app stays on screen beneath it. Every
+  rule here looks at the window in use, so the app beneath went unchecked. Over Instagram,
   YouTube and Facebook:
   - an invisible strip over the status bar swallows the touch that starts the pull, while
-    the app is in front and upright;
-  - if the panel shows anyway, the whole screen is covered at once (the opening pause's
-    window, "The pull-down panel is off in this app"), on the first event from the panel,
-    before anything is read, and stays covered until the panel has been gone for 1.5 s.
-    Flicking the panel up and down only keeps the cover up. The app's own covers stay in
-    place underneath; they are never taken down for the panel;
-  - the panel is closed (the system's "dismiss notification shade"; Back as well where the
-    window's title says it is the shade or the control centre).
-  Brightness and notifications are reached from the home screen. (For a few days the panel
-  was usable with the area below it covered; flicking it opened gaps, and the owner wanted
-  the panel blocked.)
+    the app is in front and upright (on the owner's phone the pull still got through);
+  - on the first event from the panel the whole screen is covered at once, before anything
+    is read (the opening pause's window, "The pull-down panel is off in this app");
+  - the system's own "dismiss notification shade" is asked once, and a fraction of a second
+    later **Home is pressed**, repeatedly if need be: it folds every panel and leaves the
+    app, so there is nothing left to look at. The cover is dropped as soon as the home
+    screen is in front. Brightness and notifications are reached from the home screen.
+  The owner's recording of the earlier attempts (letting the panel stay, with covers under
+  or around it; folding it and staying in the app) showed the whole blocker stopping for
+  about twenty seconds after the panel was pulled: Instagram's Home and Reels tab and
+  YouTube's Shorts stayed uncovered, played and scrolled. The owner said leaving the app is
+  fine ("I just close the app, then use it easily"), so that is what happens now.
 - **The opening pause.** For 5 seconds after one of the apps comes to the front (having
   been away more than a moment), and from the instant its icon is tapped, the whole screen
   is covered ("Opening in 5"). Everything the service does comes a moment after the app

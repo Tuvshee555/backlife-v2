@@ -243,14 +243,14 @@ class BlockerService : AccessibilityService() {
         // The shade starting to come down over a watched app. Waiting for it to announce
         // itself as a new window was slow: by then it was fully open. Any event from it is
         // enough to ask one cheap question, whether it is the window in use now.
-        if (pkg == SYSTEM_UI && (currentPkg != null || covers.isNotEmpty())) {
+        if (pkg == SYSTEM_UI && (currentPkg != null || covers.isNotEmpty() || entryView != null)) {
             if (stateChange || now - shadeLookAt > 40) {
                 shadeLookAt = now
                 val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
                 if (front == SYSTEM_UI) {
                     // Cover first, look after: the look takes a moment, the cover does not.
-                    val app = currentPkg
-                    if ((app == IG || app == YT || app == FB) && !NightBlock.isNight() && !keyguardUp()) holdForShade(app)
+                    val app = currentPkg ?: entryPkg
+                    if ((app == IG || app == YT || app == FB) && !keyguardUp()) holdForShade(app)
                     checkNow()
                 }
             }
@@ -519,6 +519,7 @@ class BlockerService : AccessibilityService() {
             smallMode = false
             smallSince = 0L
             if (!holdingOptimistic()) leave()
+            if (entryShade && pkg != null && pkg != SYSTEM_UI) dropEntry() // sent home: nothing to hold any more
             if (root != null && pkg != null) {
                 try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
                 if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat(pkg)
@@ -1401,6 +1402,17 @@ class BlockerService : AccessibilityService() {
                     scheduleCheck(urgent = true)
                     return
                 }
+                if (entryShade) {
+                    // Sent home: the cover has done its job, and must not sit over the home screen.
+                    val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
+                    if (front != null && front in homePkgs) {
+                        dropEntry()
+                        return
+                    }
+                    v.text = entryText(now)
+                    handler.postDelayed(this, 120)
+                    return
+                }
                 // The app was not opened after all, or was left again: nothing to pause for.
                 if (now - entryStarted > (if (entryFromTap) 3_200 else 1_500)) {
                     val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
@@ -1496,6 +1508,7 @@ class BlockerService : AccessibilityService() {
         val v = entryView
         entryView = null
         entryPkg = null
+        entryShade = false
         entryUntil = 0L
         if (v != null) try { wm.removeViewImmediate(v) } catch (_: Throwable) {}
     }
@@ -1811,7 +1824,6 @@ class BlockerService : AccessibilityService() {
     // left is left by tapping, or by Home when only Back would be needed (Back folds the shade).
 
     private var shadeMode = false
-    private var shadeBlindLogged = false
     private var shadeMisses = 0
     private var shadeLookAt = 0L
     private var guardView: View? = null
@@ -1856,27 +1868,7 @@ class BlockerService : AccessibilityService() {
 
     private var shadeTries = 0
     private var shadeTryAt = 0L
-    private var shadeGaveUp = false
     private var shadeTitle = ""
-
-    /**
-     * Folds the notification shade or quick settings away. The request made for exactly this
-     * leaves other system windows (the power menu, the volume panel) alone. Should the phone
-     * not act on it, Back does the same, but only where the window's own title says it is
-     * the shade or the control centre, so that the power menu is never closed by mistake.
-     */
-    private fun closeShade(attempt: Int) {
-        val t = shadeTitle.lowercase()
-        val isPanel = "notification" in t || "shade" in t || "control" in t || "quick" in t || "panel" in t
-        var how = ""
-        if (Build.VERSION.SDK_INT >= 31) {
-            how = if (performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)) "dismiss" else "dismiss refused"
-        }
-        if (isPanel && (Build.VERSION.SDK_INT < 31 || attempt >= 2)) {
-            how += if (performGlobalAction(GLOBAL_ACTION_BACK)) " +back" else " +back refused"
-        }
-        if (attempt == 1 || attempt == 3 || attempt == 10) Diag.log("shade: close attempt $attempt ($how)")
-    }
 
     /** Is the phone showing the lock screen, or off? Then there is nothing to look at. */
     private fun keyguardUp(): Boolean = try {
@@ -1912,113 +1904,36 @@ class BlockerService : AccessibilityService() {
         if (!shadeMode) {
             shadeMode = true
             shadeTries = 0
-            shadeGaveUp = false
             shadeTitle = try { windows?.firstOrNull { it.isActive }?.title?.toString() } catch (_: Throwable) { null } ?: ""
-            Diag.log("shade over $pkg (window \"$shadeTitle\")")
+            Diag.log("shade over $pkg (window \"$shadeTitle\"): screen covered, app to be sent home")
         }
         currentPkg = pkg
         startWatchdog()
-        if (NightBlock.isNight()) {
-            act(pkg, "night:under-shade") {
-                toastOnce("Closed until ${NightBlock.ENDS}")
-                if (performGlobalAction(GLOBAL_ACTION_HOME)) "sent to the home screen" else "home failed"
-            }
-            return
-        }
-        // The panel is not allowed over these apps. The whole screen is covered at once and
-        // stays covered until the panel has been gone for a moment, so flicking it up and
-        // down cannot open gaps; the app's own covers stay where they are underneath. Then
-        // the panel is closed.
+        // Cover first, then deal with it. The cover does not depend on anything being read.
         holdForShade(pkg)
-        if (!shadeGaveUp) {
-            if (shadeTries < 10) {
-                if (now - shadeTryAt >= 60) {
-                    shadeTryAt = now
-                    shadeTries++
-                    closeShade(shadeTries)
-                    toastOnce("BackLife: the pull-down panel is closed inside this app")
-                }
-                shadeAgain(70)
-                return
+        // The panel is not allowed over these apps, by day or at night. What went wrong before:
+        // every attempt to let the panel stay (covers under it, covers around it), or to fold
+        // it and stay in the app, left the checking in a state where the app beneath was not
+        // looked at and not covered, for many seconds (seen on the owner's recording: Reels
+        // and Shorts played and scrolled). Home folds every panel AND leaves the app, so there
+        // is nothing left to look at. The owner said that is fine: "I just close the app, then
+        // use it easily".
+        val gap = if (shadeTries < 8) SHADE_TRY_MS else 700L
+        if (now - shadeTryAt >= gap) {
+            shadeTryAt = now
+            shadeTries++
+            if (shadeTries == 1 && !NightBlock.isNight() && Build.VERSION.SDK_INT >= 31) {
+                // One polite try first, which on some phones folds the panel and keeps the
+                // owner in the app. The next look, a fraction of a second later, is Home.
+                val ok = performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                Diag.log("shade: asked it to fold ($ok)")
+            } else {
+                val ok = performGlobalAction(GLOBAL_ACTION_HOME)
+                if (shadeTries <= 3 || shadeTries % 8 == 0) Diag.log("shade: attempt $shadeTries -> home ($ok)")
+                toastOnce(if (NightBlock.isNight()) "Closed until ${NightBlock.ENDS}" else "BackLife: no pull-down panel inside this app")
             }
-            // It will not close (some other system window, or a phone that ignores the
-            // request). The screen stays covered for as long as it is there.
-            shadeGaveUp = true
-            Diag.log("shade over $pkg would not close after $shadeTries tries (window \"$shadeTitle\"): screen stays covered")
         }
-        shadeAgain(250)
-        // Only the short rules run under the shade. The ordinary ones go by what is visible,
-        // and under a shade that is half down part of the window reads as visible and part
-        // as hidden (the back arrow at the top, say, but not the tab bar at the bottom): a
-        // page opened on purpose would look like a feed. The short rules ask only the few
-        // things that stay true however much of the window the shade covers.
-        if (!shadeBlindLogged) {
-            shadeBlindLogged = true
-            Diag.log("shade over $pkg: readable=${app.isVisibleToUser}; short rules in use")
-        }
-        when (pkg) {
-            IG -> shadeInstagram(app)
-            YT -> shadeYouTube(app)
-            else -> shadeFacebook(app)
-        }
-    }
-
-    /** Looks a view up by id without asking whether it is visible: under the shade nothing may read as visible. */
-    private fun anyById(root: AccessibilityNodeInfo, pkg: String, name: String): AccessibilityNodeInfo? = try {
-        root.findAccessibilityNodeInfosByViewId("$pkg:id/$name")?.firstOrNull()
-    } catch (_: Exception) {
-        null
-    }
-
-    /** Does the page have a back arrow at the top? Then it was opened on purpose, from some tab. */
-    private fun anyBack(root: AccessibilityNodeInfo): Boolean {
-        if (anyById(root, IG, "action_bar_button_back") != null) return true
-        return try {
-            root.findAccessibilityNodeInfosByText("Back")?.any { it.contentDescription?.toString().equals("Back", ignoreCase = true) } == true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun shadeInstagram(root: AccessibilityNodeInfo) {
-        // Not while the heart is passing through Home to the notifications page.
-        if (SystemClock.uptimeMillis() < igHopUntil) return
-        val feed = anyById(root, IG, "feed_tab") ?: return
-        // Home selected and no back arrow: the Home page itself. (Notifications, a profile or a
-        // post opened from it have the arrow and keep Home selected underneath.)
-        if (selected(feed) && !anyBack(root)) {
-            val direct = anyById(root, IG, "direct_tab")
-            act(IG, "ig:home(shade)->messages") { goToInstagramMessages(root, direct) }
-        }
-    }
-
-    private fun shadeFacebook(root: AccessibilityNodeInfo) {
-        val found = try { root.findAccessibilityNodeInfosByText(", tab ") } catch (_: Exception) { null } ?: return
-        val tabs = LinkedHashMap<String, AccessibilityNodeInfo>()
-        for (n in found) {
-            val m = FB_TAB.find(n.contentDescription?.toString() ?: continue) ?: continue
-            tabs.putIfAbsent(m.groupValues[1].trim().lowercase(), n)
-        }
-        if (tabs.size < 3) return
-        val sel = tabs.entries.firstOrNull { selected(it.value) }?.key ?: return
-        if (sel == "home" || sel in FB_HIDDEN_TABS) {
-            val target = tabs["notifications"] ?: tabs["friends"] ?: tabs["menu"] ?: return
-            act(FB, "fb:$sel(shade)->away") { if (click(target)) "tapped another tab" else "tap failed" }
-        }
-    }
-
-    private fun shadeYouTube(root: AccessibilityNodeInfo) {
-        // A video page keeps the bottom bar in the tree behind it: leave that one alone.
-        if (anyById(root, YT, "watch_list") != null) return
-        val bar = anyById(root, YT, "pivot_bar") ?: return
-        val tabs = tabsOf(bar).sortedBy { left(it) }
-        if (tabs.size < 3) return
-        val labels = tabs.map { label(it) }
-        val sel = tabs.indexOfFirst { selected(it) }
-        val you = labels.indexOfFirst { l -> YOU_LABELS.any { l.lowercase().startsWith(it) } }.let { if (it >= 0) it else tabs.lastIndex }
-        if (sel >= 0 && sel != you) {
-            act(YT, "yt:${labels[sel]}(shade)->${labels[you]}") { if (click(tabs[you])) "tapped ${labels[you]}" else "tap failed" }
-        }
+        shadeAgain(SHADE_TRY_MS + 15)
     }
 
     // ---- a watched app floating while something else is in front
@@ -3146,6 +3061,8 @@ class BlockerService : AccessibilityService() {
         private const val ENTRY_AWAY_MS = 2_500L
         /** After the pull-down panel was last seen over an app, the screen stays covered this long. */
         private const val SHADE_HOLD_MS = 1_500L
+        /** Between the first request to fold the panel and Home, and between further Homes. */
+        private const val SHADE_TRY_MS = 120L
         private const val SMALL_WINDOW_MS = 900L
         private const val SLOW_DELAY_MS = 500L
         /** Home seen this soon after another tab: it was reached by Back, not by opening the app. */
