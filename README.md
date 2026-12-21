@@ -81,18 +81,21 @@ report (layout and decisions, on-screen text masked) for fixing them.
   the Google app and other search apps, and anything installed that offers to open a web
   link) is sent to the home screen from 22:00 to 06:00. Added after the filter was got
   around at night by searching for titles by name: a filtered search still finds something.
-- **The pull-down panel over these apps.** Pulling the notification shade or quick settings
-  down makes it the window in use, while the app stays on screen beneath it; the app's
-  covers, drawn above the panel, would hide the panel, and what they hide would show,
-  dimmed, below it. So over Instagram, YouTube and Facebook the panel may be used
-  (brightness, Wi-Fi...), but the app's covers come down and one solid cover goes over
-  everything below the panel's lowest control, following it as the panel is pulled (its
-  controls are read from the panel's window about every 90 ms). Tapping that cover folds the
-  panel away, as tapping the dimmed area would. If the panel cannot be read, it is closed
-  instead, as before (the system's "dismiss notification shade", Back where the window's
-  title says it is the shade); and if even that fails, the app beneath is still checked by
-  short rules. (An invisible strip over the status bar, which kept the panel from being
-  pulled at all, was used for a few days and is gone: the owner wanted the panel usable.)
+- **No pull-down panel over these apps.** Pulling the notification shade or quick settings
+  down makes it the window in use, while the app stays on screen beneath it. Over Instagram,
+  YouTube and Facebook:
+  - an invisible strip over the status bar swallows the touch that starts the pull, while
+    the app is in front and upright;
+  - if the panel shows anyway, the whole screen is covered at once (the opening pause's
+    window, "The pull-down panel is off in this app"), on the first event from the panel,
+    before anything is read, and stays covered until the panel has been gone for 1.5 s.
+    Flicking the panel up and down only keeps the cover up. The app's own covers stay in
+    place underneath; they are never taken down for the panel;
+  - the panel is closed (the system's "dismiss notification shade"; Back as well where the
+    window's title says it is the shade or the control centre).
+  Brightness and notifications are reached from the home screen. (For a few days the panel
+  was usable with the area below it covered; flicking it opened gaps, and the owner wanted
+  the panel blocked.)
 - **The opening pause.** For 5 seconds after one of the apps comes to the front (having
   been away more than a moment), and from the instant its icon is tapped, the whole screen
   is covered ("Opening in 5"). Everything the service does comes a moment after the app

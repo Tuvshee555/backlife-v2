@@ -98,7 +98,6 @@ class BlockerService : AccessibilityService() {
         Diag.log("service unbound")
         dropFloat()
         dropShadeGuard()
-        dropPanelCover()
         dropEntry()
         return super.onUnbind(intent)
     }
@@ -109,7 +108,6 @@ class BlockerService : AccessibilityService() {
         clearCovers()
         dropFloat()
         dropShadeGuard()
-        dropPanelCover()
         dropEntry()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -119,7 +117,6 @@ class BlockerService : AccessibilityService() {
         clearCovers()
         dropFloat()
         dropShadeGuard()
-        dropPanelCover()
         dropEntry()
     }
 
@@ -247,12 +244,15 @@ class BlockerService : AccessibilityService() {
         // itself as a new window was slow: by then it was fully open. Any event from it is
         // enough to ask one cheap question, whether it is the window in use now.
         if (pkg == SYSTEM_UI && (currentPkg != null || covers.isNotEmpty())) {
-            if (stateChange) {
-                checkNow()
-            } else if (now - shadeLookAt > 50) {
+            if (stateChange || now - shadeLookAt > 40) {
                 shadeLookAt = now
                 val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
-                if (front == SYSTEM_UI) checkNow()
+                if (front == SYSTEM_UI) {
+                    // Cover first, look after: the look takes a moment, the cover does not.
+                    val app = currentPkg
+                    if ((app == IG || app == YT || app == FB) && !NightBlock.isNight() && !keyguardUp()) holdForShade(app)
+                    checkNow()
+                }
             }
             return
         }
@@ -397,8 +397,7 @@ class BlockerService : AccessibilityService() {
             shadeMisses = 0
             if (shadeMode) {
                 shadeMode = false
-                dropPanelCover()
-                Diag.log("shade closed: $pkg is in front again")
+                        Diag.log("shade closed: $pkg is in front again")
             }
             if (now < holdOffUntil) return // still animating away
             if (floatPkg == pkg) dropFloat() // in front now: the small-window rule below deals with it
@@ -451,7 +450,7 @@ class BlockerService : AccessibilityService() {
             }
             val shape = Rect()
             root.getBoundsInScreen(shape)
-            dropShadeGuard() // the panel may be pulled now; what shows beneath it is covered instead (see coverUnderPanel)
+            if (!small && shape.width() <= shape.height()) showShadeGuard() else dropShadeGuard()
             if (currentPkg != null && currentPkg != pkg) remember()
             val justOpened = currentPkg != pkg
             // Away for more than a moment (not a volume panel or a dialog flickering past):
@@ -513,8 +512,7 @@ class BlockerService : AccessibilityService() {
             }
             if (shadeMode) {
                 shadeMode = false
-                dropPanelCover()
-                Diag.log("shade closed")
+                        Diag.log("shade closed")
             }
             // Home screen, another app, notification shade... unless the app we just covered
             // is still on its way in.
@@ -749,7 +747,6 @@ class BlockerService : AccessibilityService() {
         entryOwed = null
         igReturnTo = null
         dropShadeGuard()
-        dropPanelCover()
         shadeMode = false
         smallMode = false
         smallSince = 0L
@@ -1422,13 +1419,37 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun entryText(now: Long): String {
+        if (entryShade) return "BackLife\n\nThe pull-down panel is off in this app"
         val left = ((entryUntil - now + 999) / 1000).coerceIn(1, ENTRY_MS / 1000)
         return "BackLife\n\nOpening in $left"
+    }
+
+    /** The pull-down panel showed over an app (see checkUnderShade): the screen is covered whole. */
+    private var entryShade = false
+
+    private fun holdForShade(pkg: String) {
+        val now = SystemClock.uptimeMillis()
+        if (entryView == null) {
+            entryPkg = pkg
+            entryStarted = now
+            entryFromTap = false
+            entryShade = true
+            entryUntil = now + SHADE_HOLD_MS
+            addEntryView()
+            handler.removeCallbacks(entryTick)
+            handler.postDelayed(entryTick, 250)
+            Diag.log("pull-down panel over $pkg: screen covered")
+        } else {
+            // Already covered (the opening pause, or an earlier sighting): it lasts at least
+            // until the panel has been gone for SHADE_HOLD_MS.
+            entryUntil = maxOf(entryUntil, now + SHADE_HOLD_MS)
+        }
     }
 
     private fun showEntry(pkg: String, fromTap: Boolean = false) {
         if (entryView != null && entryPkg == pkg) return // already counting for this app
         dropEntry()
+        entryShade = false
         entryFromTap = fromTap
         val now = SystemClock.uptimeMillis()
         entryPkg = pkg
@@ -1833,83 +1854,6 @@ class BlockerService : AccessibilityService() {
         handler.postDelayed(shadeLook, delay)
     }
 
-    private var panelView: TextView? = null
-    private val panelRect = Rect()
-
-    /**
-     * Where the pull-down panel ends: the lowest of its controls and texts that are on screen
-     * now (they move with the panel while it is being pulled). Big see-through layers that
-     * span the screen are not counted. Null when the panel cannot be read.
-     */
-    private fun panelBottom(): Int? {
-        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return null
-        if (root.packageName?.toString() != SYSTEM_UI) return null
-        val dm = resources.displayMetrics
-        val screenH = if (Build.VERSION.SDK_INT >= 30) wm.maximumWindowMetrics.bounds.height() else dm.heightPixels
-        val big = screenH * 85 / 100
-        val r = Rect()
-        var bottom = -1
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var seen = 0
-        while (queue.isNotEmpty() && seen < 400) {
-            val node = queue.removeFirst()
-            seen++
-            if (!node.isVisibleToUser) continue
-            node.getBoundsInScreen(r)
-            val content = node.isClickable || !node.text.isNullOrEmpty() || !node.contentDescription.isNullOrEmpty()
-            if (content && r.height() in 1 until big && r.width() > 0 && r.top < screenH) {
-                bottom = maxOf(bottom, minOf(r.bottom, screenH))
-            }
-            for (i in 0 until node.childCount) {
-                val c = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
-                queue.add(c)
-            }
-        }
-        return if (bottom > 0) bottom else null
-    }
-
-    private fun coverUnderPanel(edge: Int) {
-        val dm = resources.displayMetrics
-        val full = if (Build.VERSION.SDK_INT >= 30) Rect(wm.maximumWindowMetrics.bounds) else Rect(0, 0, dm.widthPixels, dm.heightPixels)
-        val top = (edge + (6 * dm.density).toInt()).coerceAtLeast(statusBarHeight())
-        if (full.bottom - top < (24 * dm.density).toInt()) { // the panel fills the screen
-            dropPanelCover()
-            return
-        }
-        val want = Rect(full.left, top, full.right, full.bottom)
-        try {
-            val v = panelView
-            if (v == null) {
-                val made = TextView(this).apply {
-                    text = "Hidden while the panel is open \u00B7 tap to close it"
-                    gravity = Gravity.CENTER
-                    textSize = 13f
-                    setTextColor(0xFF8E9297.toInt())
-                    setBackgroundColor(0xFF1B1C1F.toInt())
-                    setOnClickListener {
-                        try { closeShade(1) } catch (e: Throwable) { Diag.log("panel close failed: $e") }
-                    }
-                }
-                wm.addView(made, coverParams(want))
-                panelView = made
-                panelRect.set(want)
-                Diag.log("panel open over the app: covered below y=$top")
-            } else if (panelRect != want) {
-                wm.updateViewLayout(v, coverParams(want))
-                panelRect.set(want)
-            }
-        } catch (e: Throwable) {
-            Diag.log("panel cover failed: $e")
-        }
-    }
-
-    private fun dropPanelCover() {
-        val v = panelView ?: return
-        panelView = null
-        try { wm.removeViewImmediate(v) } catch (_: Throwable) {}
-    }
-
     private var shadeTries = 0
     private var shadeTryAt = 0L
     private var shadeGaveUp = false
@@ -1981,21 +1925,12 @@ class BlockerService : AccessibilityService() {
             }
             return
         }
-        // The panel may be used (brightness, Wi-Fi...), but nothing of the app may show beneath
-        // it. The app's own covers are drawn above the panel and would hide it, so they come
-        // down, and one solid cover goes over everything below the panel's lowest control,
-        // following it as the panel is pulled. Tapping that cover folds the panel away, as
-        // tapping the dimmed area would. Only when the panel cannot be read is it closed.
-        val edge = try { panelBottom() } catch (_: Throwable) { null }
-        if (edge != null) {
-            if (covers.isNotEmpty()) clearCovers()
-            coverUnderPanel(edge)
-        } else if (panelView != null) {
-            coverUnderPanel(statusBarHeight()) // a moment without a reading: cover all but the bar
-        }
-        if (edge != null || panelView != null) {
-            shadeAgain(90) // keep following the panel while it moves
-        } else if (!shadeGaveUp) {
+        // The panel is not allowed over these apps. The whole screen is covered at once and
+        // stays covered until the panel has been gone for a moment, so flicking it up and
+        // down cannot open gaps; the app's own covers stay where they are underneath. Then
+        // the panel is closed.
+        holdForShade(pkg)
+        if (!shadeGaveUp) {
             if (shadeTries < 10) {
                 if (now - shadeTryAt >= 60) {
                     shadeTryAt = now
@@ -2007,11 +1942,11 @@ class BlockerService : AccessibilityService() {
                 return
             }
             // It will not close (some other system window, or a phone that ignores the
-            // request). Then the old way: covers down, and the app beneath still checked.
+            // request). The screen stays covered for as long as it is there.
             shadeGaveUp = true
-            if (covers.isNotEmpty()) clearCovers()
-            Diag.log("shade over $pkg would not close after $shadeTries tries (window \"$shadeTitle\"): covers down, short rules in use")
+            Diag.log("shade over $pkg would not close after $shadeTries tries (window \"$shadeTitle\"): screen stays covered")
         }
+        shadeAgain(250)
         // Only the short rules run under the shade. The ordinary ones go by what is visible,
         // and under a shade that is half down part of the window reads as visible and part
         // as hidden (the back arrow at the top, say, but not the tab bar at the bottom): a
@@ -3209,6 +3144,8 @@ class BlockerService : AccessibilityService() {
         private const val ENTRY_MS = 5_000L
         /** Back in front sooner than this after being covered over: not a fresh opening. */
         private const val ENTRY_AWAY_MS = 2_500L
+        /** After the pull-down panel was last seen over an app, the screen stays covered this long. */
+        private const val SHADE_HOLD_MS = 1_500L
         private const val SMALL_WINDOW_MS = 900L
         private const val SLOW_DELAY_MS = 500L
         /** Home seen this soon after another tab: it was reached by Back, not by opening the app. */
