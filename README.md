@@ -103,6 +103,10 @@ report (layout and decisions, on-screen text masked) for fixing them.
   is covered ("Opening in 5"). Everything the service does comes a moment after the app
   draws; that moment was enough to pull the shade or start a scroll. The usual work goes on
   beneath, so when the pause lifts the app is already where it is allowed to be.
+  An app that was left for the app switcher, the home screen or another app gets the full
+  pause again however soon it is back, and a pause that was cut short starts over. (Being
+  back within 2.5 seconds used to skip it, and each trip to the app switcher gave a few
+  reels.) For 15 seconds after an app is left, a cheap look every 150 ms asks if it is back.
 - **Small windows:** a watched app in a floating window or split screen reports its contents
   at full size and merely shifted, so covers land in the wrong place. No covers are drawn
   there; any screen that would need one (a tab bar, a video page) is sent Back until the app

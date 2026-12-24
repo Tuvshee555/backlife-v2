@@ -185,6 +185,17 @@ class BlockerService : AccessibilityService() {
                 // Scrolling before the tabs were ever seen: the feed was reached ahead of the cover.
                 if (!fbSeenThisVisit && !fbRecoverDone) fbSuspicious = true
             }
+            // Flicked to the app switcher and straight back: a new window event from the app, well
+            // after the home screen's, with the app in use again, is the return and not the
+            // leaving animation. Do not wait the hold-off out with nothing covered.
+            if (stateChange && currentPkg == null && now < holdOffUntil && holdOffUntil - now < HOLD_OFF_MS - 200) {
+                val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
+                if (front == pkg) {
+                    holdOffUntil = 0L
+                    checkNow()
+                    return
+                }
+            }
             // A tap, a tab change or a new screen is the user doing something: look promptly.
             // Everything else (a playing video redrawing itself) can wait its turn.
             val touched = stateChange || t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SELECTED
@@ -203,7 +214,10 @@ class BlockerService : AccessibilityService() {
         if (pkg != null && pkg in homePkgs && t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val name = (event.contentDescription ?: event.text?.joinToString(" "))?.toString()?.trim()?.lowercase()
             val target = HOME_LABELS[name]
-            if (target != null && !NightBlock.isNight()) showEntry(target, fromTap = true)
+            if (target != null && !NightBlock.isNight()) {
+                showEntry(target, fromTap = true, restart = true)
+                pauseDue.remove(target) // this is that pause
+            }
             if (target != null && covers.isEmpty() && !NightBlock.isNight()) {
                 val put = loadTemplate(target)
                 if (put != null) {
@@ -235,8 +249,8 @@ class BlockerService : AccessibilityService() {
             optimisticUntil = 0L
             holdOffUntil = now + HOLD_OFF_MS
             Diag.log("left to home screen ($pkg)")
-            leave()
-            handler.postDelayed({ scheduleCheck() }, HOLD_OFF_MS + 20)
+            leave(pkg)
+            handler.postDelayed({ checkNow() }, HOLD_OFF_MS + 20)
             return
         }
 
@@ -423,6 +437,12 @@ class BlockerService : AccessibilityService() {
                 val r = Rect()
                 root.getBoundsInScreen(r)
                 Diag.log("$pkg window ${if (smallMode) "is small" else "is full again"} [${r.left},${r.top} ${r.right},${r.bottom}]")
+                // Really a small window, not one still growing out of the app switcher: its own
+                // rule deals with it. The pause waits until the app fills the screen.
+                if (smallMode && entryPkg == pkg && !entryShade) {
+                    dropEntry()
+                    pauseDue.add(pkg)
+                }
             }
             if (small && !smallMode) handler.postDelayed({ scheduleCheck(urgent = true) }, 300)
 
@@ -451,16 +471,24 @@ class BlockerService : AccessibilityService() {
             val shape = Rect()
             root.getBoundsInScreen(shape)
             if (!small && shape.width() <= shape.height()) showShadeGuard() else dropShadeGuard()
-            if (currentPkg != null && currentPkg != pkg) remember()
+            currentPkg?.let {
+                if (it != pkg) { // straight from one of these apps to another
+                    remember()
+                    pauseDue.add(it)
+                }
+            }
             val justOpened = currentPkg != pkg
             // Away for more than a moment (not a volume panel or a dialog flickering past):
             // the opening pause. See showEntry().
             val seen = lastFront[pkg] ?: 0L
             lastFront[pkg] = now
-            if (justOpened && now - seen > ENTRY_AWAY_MS) entryOwed = pkg
-            if (entryOwed == pkg && !small) {
-                entryOwed = null
-                showEntry(pkg)
+            // Coming back out of the app switcher the window is small while it grows: that is
+            // the moment to cover, not one to wait out.
+            if (!small || justOpened) {
+                val due = pauseDue.remove(pkg)
+                if (due || (justOpened && now - seen > ENTRY_AWAY_MS)) {
+                    showEntry(pkg, restart = due)
+                }
             }
             currentPkg = pkg
             if (justOpened) graceUntil = maxOf(graceUntil, now + OPEN_GRACE_MS)
@@ -521,9 +549,12 @@ class BlockerService : AccessibilityService() {
             // is still on its way in.
             smallMode = false
             smallSince = 0L
-            if (!holdingOptimistic()) leave()
-            if (entryShade && pkg != null && pkg != SYSTEM_UI) dropEntry() // sent home: nothing to hold any more
-            if (pkg == SYSTEM_UI) handler.postDelayed({ scheduleCheck() }, 500) // still the system's window: look once more
+            if (!holdingOptimistic()) leave(pkg)
+            if (entryShade && pkg != null && pkg != SYSTEM_UI) cutEntry() // sent home: nothing to hold any more
+            if (pkg == SYSTEM_UI) { // still the system's window: look once more
+                handler.removeCallbacks(systemLook)
+                handler.postDelayed(systemLook, 500)
+            }
             if (root != null && pkg != null) {
                 try { guard(root, pkg) } catch (e: Throwable) { Diag.log("guard failed: $e") }
                 if (now - floatScanAt > FLOAT_SCAN_MS) scanFloat(pkg)
@@ -733,7 +764,15 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    private fun leave() {
+    /** [front]: what is in front instead, when known. */
+    private fun leave(front: String? = null) {
+        val left = currentPkg
+        if (left != null && front != null && front != SYSTEM_UI) {
+            pauseDue.add(left)
+            awayUntil = SystemClock.uptimeMillis() + AWAY_WATCH_MS
+            handler.removeCallbacks(awayLook)
+            handler.postDelayed(awayLook, AWAY_LOOK_MS)
+        }
         if (currentPkg == FB) {
             fbTabsSeen = false
             fbSeenThisVisit = false
@@ -749,7 +788,6 @@ class BlockerService : AccessibilityService() {
         }
         remember()
         currentPkg = null
-        entryOwed = null
         igReturnTo = null
         dropShadeGuard()
         shadeMode = false
@@ -1277,7 +1315,7 @@ class BlockerService : AccessibilityService() {
                             // what is beneath it, and only leaves if that is not a watched app.
                             // (Leaving here took the covers down before the shade was dealt with.)
                             if (pkg == SYSTEM_UI) checkNow()
-                            else if (!holdingOptimistic()) leave()
+                            else if (!holdingOptimistic()) leave(pkg)
                         } else if (shadeMode || pkg != currentPkg || ++watchTicks % 4 == 0) {
                             // The full look at the screen is driven by the app's own events;
                             // this is only a safety net.
@@ -1392,7 +1430,39 @@ class BlockerService : AccessibilityService() {
     private var entryPkg: String? = null
     private var entryUntil = 0L
     private var entryStarted = 0L
-    private var entryOwed: String? = null
+    /**
+     * Apps that get the full pause the next time they are in front, however soon that is:
+     * they were left for the home screen, the app switcher or another app, or their pause was
+     * cut short. (Going to the app switcher and straight back used to skip the pause, and gave
+     * a moment of Reels each time.)
+     */
+    private val pauseDue = HashSet<String>()
+    private var awayUntil = 0L
+
+    /**
+     * For a while after an app was left: is it back? Its own events say so too, but a moment
+     * later, and not at all while the pull-down panel is the window in use.
+     */
+    private val awayLook = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            if (currentPkg != null || now > awayUntil) return
+            if (now >= holdOffUntil) {
+                try {
+                    val front = rootInActiveWindow?.packageName?.toString()
+                    if (front == IG || front == YT || front == FB || (front == SYSTEM_UI && appUnderShade() != null)) {
+                        checkNow()
+                        if (NightBlock.isNight()) return // the night rule keeps its own watch
+                    }
+                } catch (e: Throwable) {
+                    Diag.log("look after leaving failed: $e")
+                }
+            }
+            if (currentPkg == null) handler.postDelayed(this, AWAY_LOOK_MS)
+        }
+    }
+
+    private val systemLook = Runnable { scheduleCheck() }
     private var entryFromTap = false
     private val lastFront = HashMap<String, Long>()
 
@@ -1410,7 +1480,7 @@ class BlockerService : AccessibilityService() {
                     // Sent home: the cover has done its job, and must not sit over the home screen.
                     val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
                     if (front != null && front != SYSTEM_UI && front != entryPkg) {
-                        dropEntry()
+                        cutEntry()
                         return
                     }
                     v.text = entryText(now)
@@ -1421,7 +1491,7 @@ class BlockerService : AccessibilityService() {
                 if (now - entryStarted > (if (entryFromTap) 3_200 else 1_500)) {
                     val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
                     if ((front != null && front != entryPkg && front != SYSTEM_UI) || keyguardUp()) {
-                        dropEntry()
+                        cutEntry()
                         return
                     }
                 }
@@ -1464,8 +1534,27 @@ class BlockerService : AccessibilityService() {
         }
     }
 
-    private fun showEntry(pkg: String, fromTap: Boolean = false) {
-        if (entryView != null && entryPkg == pkg) return // already counting for this app
+    /** The pause ends before its time, because the app is not in front: it is still owed. */
+    private fun cutEntry() {
+        entryPkg?.let { pauseDue.add(it) }
+        dropEntry()
+    }
+
+    /** [restart]: the app was left and is back, so a cover still up counts from the start. */
+    private fun showEntry(pkg: String, fromTap: Boolean = false, restart: Boolean = false) {
+        if (entryView != null && entryPkg == pkg) {
+            if (!restart) return // already counting for this app
+            val now = SystemClock.uptimeMillis()
+            entryShade = false
+            entryFromTap = fromTap
+            entryStarted = now
+            entryUntil = now + ENTRY_MS
+            entryView?.text = entryText(now)
+            handler.removeCallbacks(entryTick)
+            handler.postDelayed(entryTick, 250)
+            Diag.log("opening pause: $pkg is back, counting from the start")
+            return
+        }
         dropEntry()
         entryShade = false
         entryFromTap = fromTap
@@ -3109,6 +3198,9 @@ class BlockerService : AccessibilityService() {
         private const val ENTRY_MS = 5_000L
         /** Back in front sooner than this after being covered over: not a fresh opening. */
         private const val ENTRY_AWAY_MS = 2_500L
+        /** After an app was left: how often, and for how long, to look whether it is back. */
+        private const val AWAY_LOOK_MS = 150L
+        private const val AWAY_WATCH_MS = 15_000L
         /** After the pull-down panel was last seen over an app, the screen stays covered this long. */
         private const val SHADE_HOLD_MS = 1_500L
         /** Between the first request to fold the panel and Home, and between further Homes. */
