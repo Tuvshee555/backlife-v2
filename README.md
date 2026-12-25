@@ -106,7 +106,8 @@ report (layout and decisions, on-screen text masked) for fixing them.
   An app that was left for the app switcher, the home screen or another app gets the full
   pause again however soon it is back, and a pause that was cut short starts over. (Being
   back within 2.5 seconds used to skip it, and each trip to the app switcher gave a few
-  reels.) For 15 seconds after an app is left, a cheap look every 150 ms asks if it is back.
+  reels.) Before it lifts, the screen is checked once more; if something still had to be
+  done, it stays a little longer (9 seconds at most). For 15 seconds after an app is left, a cheap look every 150 ms asks if it is back.
 - **Small windows:** a watched app in a floating window or split screen reports its contents
   at full size and merely shifted, so covers land in the wrong place. No covers are drawn
   there; any screen that would need one (a tab bar, a video page) is sent Back until the app
@@ -116,9 +117,15 @@ report (layout and decisions, on-screen text masked) for fixing them.
   playing is asked to pause. The cover lets touches through; touching the window puts it in
   use and the rule above closes it.
 
+## Other apps for the same sites
+
+Facebook Lite, Instagram Lite, YouTube Go, the unofficial YouTube players (ReVanced, NewPipe,
+LibreTube, SkyTube...) and the TikTok apps are sent to the home screen when opened: the same
+feeds, with none of the rules above. The list is `OTHER_CLIENTS` in `BlockerService.kt`.
+
 ## Websites in browsers
 
-`blocker/Sites.kt`: youtube.com, instagram.com and facebook.com are closed in browsers at any
+`blocker/Sites.kt`: youtube.com, instagram.com, facebook.com and tiktok.com are closed in browsers at any
 hour (Back, then Home), since there they are the whole feed with nothing covering it. Sign-in
 pages and the link forwarders (`l.facebook.com`, `accounts.youtube.com`...) are let through.
 A sign-in window that shows only the bare host ("Continue with Facebook" on another site) is
@@ -130,6 +137,8 @@ A reel is allowed in one case: it was opened straight from a chat (Instagram), o
 was opened directly onto it from a link (it came from outside, typically Messenger). It then
 plays under a see-through cover that swallows every touch, so it cannot be swiped on to the
 endless reels behind it; Back, which is the system's, still works. Any other reel is closed.
+On Facebook the permission ends with the cover's own Back button, or once an ordinary
+Facebook page has been in front for 3 seconds.
 
 ## Banned topics
 
@@ -145,6 +154,10 @@ the example titles in `tools/topics_cases.json` are run against all three.
   players, teams and tournaments, since those videos rarely name the game.
 - **chess is allowed.** Its words close nothing; they excuse a video from the gaming list,
   where titles ("chess gameplay") and YouTube's own category often file it.
+
+Titles are compared without accents and curly quotes ("Dončić" is "doncic"), and the lists
+hold the Mongolian for football, basketball, e-sport and video game. "World Cup" does not
+count when the title is about chess.
 
 (Chess was banned for a while, and manhwa before that; both were taken off again at the
 owner's request.)
@@ -207,6 +220,9 @@ over adb from a computer. Screen detection goes by English wording.
   them and shows thumbnails. Same word lists as the phone (`AdultLock.kt`); the searched
   words and the site's name are matched word by word, the rest of an address only for
   parts that are unmistakable ("porn", "hentai"), so a shop's "nude-heels" stays open.
+- `C:\ProgramData\BackLife`, where the scripts live, can be written to by administrators only.
+- The time zone is kept: a change made in the evening is put back, since the night hours go
+  by the computer's clock.
 - A scheduled task, "BackLife Guard", runs as SYSTEM every 2 minutes and at startup and puts
   all of it back. Its log is `C:\ProgramData\BackLife\guard.log`.
 - **Shorts, Reels, TikTok.** TikTok is blocked outright. The Shorts and Reels addresses are
@@ -215,19 +231,23 @@ over adb from a computer. Screen detection goes by English wording.
   page load, which is how clicking a Short inside YouTube works, so a second task, "BackLife
   Watch", runs in the signed-in user's session: once a second it reads the title and address
   bar of the browser window in front (through UI Automation, as a screen reader would) and
-  closes the tab with Ctrl+W when it is Shorts, Reels or TikTok.
+  closes the tab with Ctrl+W when it is Shorts, Reels or TikTok. When the address cannot be
+  read, it goes by the title. Its notices do not hold it up: it keeps looking while one is
+  on screen.
 - **The BackLife browser extension** (`tools/pc/ext`, Manifest V3, no settings, no
   permissions beyond the four sites) gives the computer the phone's rules, inside the page:
   - YouTube: Home, Subscriptions, Shorts, Trending and Liked videos lead to the You page;
     suggestions beside a video, the end screen and the full-screen grid are hidden;
-    autoplay is kept off; videos about a banned topic are covered and paused, and taken out
+    autoplay and the player's Next button are off (playlists keep theirs); videos about a banned topic are covered and paused, and taken out
     of search results and lists. Topics are judged by the title, the channel, and the
     video's own tags and category (read from the player), which catches the recap videos
     whose titles say nothing.
   - Instagram: Home, Explore, Reels, stories and Saved lead to Messages. Search,
     notifications, profiles and messages stay. A reel opened from a chat may be watched.
   - Facebook: Home, Reels, Video, Marketplace and stories lead to Notifications.
-  - TikTok is covered. All of it is closed from 22:00 to 06:00.
+    On both, "sent from a chat" is good for that one reel, not for the rest of the tab.
+  - TikTok is covered, and so is YouTube's bare player (`youtube-nocookie.com`). All of it is
+    closed at night, at the hours above; in the morning the page reloads, so its rules are on.
   The extension travels inside `BackLifePC.cmd` (`python3 tools/pc/embed.py` copies it in),
   is written to `C:\ProgramData\BackLife\ext`, and is added to each browser by hand once:
   extensions page, Developer mode, Load unpacked. A browser on a home PC will only *force*
@@ -266,8 +286,16 @@ over adb from a computer. Screen detection goes by English wording.
 This version leaves the Windows account an administrator, so it stops the easy ways, not
 someone who knows Windows well. Opera's built-in VPN and Tor go around it.
 
-The guard's logic is dry-run with stand-ins for the Windows commands
-(PowerShell on Linux); `app/src/test` has unit tests for the website matcher and night hours.
+## Tests
+
+Every push runs these before anything is published (`.github/workflows/build.yml`):
+
+- `python3 tools/topics.py && git diff --exit-code`: the generated copies match their source;
+- `node tools/pc/test/topics.js`: the example titles through the extension;
+- `pwsh tools/pc/test/verdict.ps1 -Src tools/pc/BackLifePC.cmd`: what the watcher closes and
+  leaves alone, the example titles again, and that every script inside the file parses;
+- `./gradlew testReleaseUnitTest`: the same titles, the website matcher, adult words and night
+  hours on the phone.
 
 ## Known limits
 

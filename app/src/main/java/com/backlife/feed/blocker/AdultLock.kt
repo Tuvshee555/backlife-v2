@@ -50,6 +50,7 @@ object AdultLock {
 
     fun enable(ctx: Context): Boolean {
         if (!canEnforce(ctx)) return false
+        if (isOn()) { apply(ctx); return true } // or the filter itself would be noted as "what was there before"
         val cr = ctx.contentResolver
         Prefs.sp.edit()
             .putString(PREV_MODE, Settings.Global.getString(cr, DNS_MODE))
@@ -200,18 +201,24 @@ object AdultLock {
 
     /**
      * Anywhere in an address or search. Only strings that do not occur inside ordinary words
-     * or names: site names carry their dot ("erome." not "erome", which is in "Jerome").
+     * or names: site names carry their dot.
      */
     private val SUBSTRINGS = listOf(
         "porn", "xvideos", "xnxx", "xhamster", "redtube", "youporn", "spankbang", "eporner", "tube8.",
         "youjizz", "brazzers", "onlyfans", "fansly", "chaturbate", "stripchat", "bongacams", "cam4.", "myfreecams",
         "livejasmin", "rule34", "nhentai", "hanime.", "hentai", "e621.", "motherless.", "tnaflix", "beeg.com",
-        "thumbzilla", "erome.", "fapello", "coomer.", "nsfw", "blowjob", "handjob", "cumshot", "creampie",
-        "gangbang", "deepthroat", "camgirl", "masturbat", "sexvid", "sextube", "sexcam",
+        "thumbzilla", "fapello", "coomer.", "nsfw", "blowjob", "handjob", "cumshot", "creampie",
+        "gangbang", "deepthroat", "camgirl", "masturbat", "sexvid", "sextube",
         "doujin", "ahegao", "futanari", "oppai", "gelbooru", "danbooru", "sankaku", "literotica", "camwhores",
         "bukkake", "titjob", "upskirt", "cameltoe", "stepmom", "stepsis", "stepsister", "stepdaughter", "uncensored",
-        "softcore", "stripper", "striptease", "18+", "18%2b", "r-18", "playboy",
+        "softcore", "striptease", "playboy",
     )
+
+    /**
+     * These do occur inside ordinary ones: "jerome.gov", "chapter-18", "sussexcampus". In an
+     * address a space is written "+", so "iphone+18+pro" is not "18+".
+     */
+    private val TRICKY = Regex("(^|[^a-z])(r-18([^0-9]|$)|erome\\.)|(?<!sus|es|middle)sexcam(?!p)|(^|[^0-9a-z])18(%2b|\\+($|[^0-9a-z+]))")
 
     /**
      * Only as whole words, and only in an address or search that has been entered, never one
@@ -229,7 +236,7 @@ object AdultLock {
 
     fun isExplicit(raw: String): Boolean {
         val t = raw.lowercase()
-        if (SUBSTRINGS.any { it in t }) return true
+        if (SUBSTRINGS.any { it in t } || TRICKY.containsMatchIn(t)) return true
         return t.split(SPLIT).any { it in WORDS }
     }
 

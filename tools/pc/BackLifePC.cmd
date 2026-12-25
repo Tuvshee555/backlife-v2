@@ -266,6 +266,26 @@ function Reset-Dns {
     Clear-DnsClientCache
 }
 
+# The same for adapters that are not there at the moment of unlocking (a dock that is
+# unplugged, Wi-Fi switched off): their setting is in the registry, and with the lock gone
+# nothing would ever take the filter's addresses out of it.
+function Reset-AbsentDns {
+    foreach ($f in @(@('Tcpip', 'V4'), @('Tcpip6', 'V6'))) {
+        foreach ($k in @(Get-ChildItem -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $f[0] + '\Parameters\Interfaces') -ErrorAction SilentlyContinue)) {
+            try {
+                $cur = @("$($k.GetValue('NameServer'))" -split '[,\s]+' | Where-Object { $_ })
+                if ($cur.Count -eq 0) { continue }
+                $ours = $false
+                foreach ($p in $Providers) { if (Same $cur $p[$f[1]]) { $ours = $true } }
+                if (-not $ours) { continue }
+                $back = @()
+                if ($f[1] -eq 'V4') { $back = @(Get-Before ([pscustomobject]@{ InterfaceGuid = $k.PSChildName })) }
+                Set-ItemProperty -Path $k.PSPath -Name NameServer -Value ($back -join ',')
+            } catch { }
+        }
+    }
+}
+
 function Set-Reg([string]$path, [string]$name, $value, [string]$type) {
     try {
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -329,7 +349,7 @@ function Ensure-Watch {
         # this version registers is noted in a file; Windows may hand the task's own text
         # back in a different spelling, and a mismatch must not mean re-adding it every time.
         $current = $false
-        try { $current = (Test-Path $WatchStamp) -and ("$(Get-Content -Path $WatchStamp | Select-Object -First 1)" -eq $arg) } catch { }
+        try { $current = (Test-Path $WatchStamp) -and ("$(Get-Content -Path $WatchStamp | Select-Object -First 1)" -eq ($arg + '|2')) } catch { }
         if ($current) {
             if ("$($t.State)" -eq 'Disabled') { try { Enable-ScheduledTask -TaskName $WatchTask -ErrorAction Stop | Out-Null; Log 'watcher task switched back on' } catch { } }
             return
@@ -338,12 +358,13 @@ function Ensure-Watch {
     try {
         $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $arg
         $logon = New-ScheduledTaskTrigger -AtLogOn
-        $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 3)
+        # From a day long gone, so that putting the clock back does not leave the start still to come.
+        $every = New-ScheduledTaskTrigger -Once -At ([DateTime]'2020-01-01') -RepetitionInterval (New-TimeSpan -Minutes 3)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
         # S-1-5-32-545 is the Users group under any Windows language.
         $who = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         Register-ScheduledTask -TaskName $WatchTask -Action $action -Trigger @($logon, $every) -Settings $settings -Principal $who -Force -ErrorAction Stop | Out-Null
-        Set-Content -Path $WatchStamp -Value $arg -Encoding ASCII
+        Set-Content -Path $WatchStamp -Value ($arg + '|2') -Encoding ASCII
         Log 'watcher task added'
     } catch {
         if (-not (Test-Path (Join-Path $Dir 'watch-failed.txt'))) {
@@ -551,6 +572,28 @@ function Get-NetTime {
     return $null
 }
 
+# The night hours go by the computer's own time, and any user may change the time zone. A new
+# zone is accepted by day (someone travelling); between 21:00 and 07:00 in the old zone the
+# old one is put back.
+$ZoneFile = Join-Path $Dir 'zone.txt'
+function Keep-Zone([DateTime]$utc) {
+    try {
+        $id = [TimeZoneInfo]::Local.Id
+        $was = ''
+        if (Test-Path $ZoneFile) { $was = "$(Get-Content -Path $ZoneFile | Select-Object -First 1)".Trim() }
+        if ($was -eq $id) { return }
+        if ($was) {
+            $hour = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($utc, $was).Hour
+            if (($hour -ge 21) -or ($hour -lt 7)) {
+                Set-TimeZone -Id $was -ErrorAction Stop
+                Log ('time zone was changed to ' + $id + ' in the evening: set back to ' + $was)
+                return
+            }
+        }
+        Set-Content -Path $ZoneFile -Value $id -Encoding ASCII
+    } catch { }
+}
+
 function Read-Stamp([string]$file) {
     try {
         $s = (Get-Content -Path $file -ErrorAction Stop | Select-Object -First 1)
@@ -561,6 +604,7 @@ function Read-Stamp([string]$file) {
 function Remove-Lock {
     Log 'unlock: removing the lock'
     Reset-Dns
+    Reset-AbsentDns
     Set-HostsBlock $false
     Set-Allowed $false
     foreach ($k in $ChromiumKeys) { foreach ($v in $ChromiumValues) { Remove-Reg $k $v[0] } }
@@ -571,7 +615,7 @@ function Remove-Lock {
     Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $false
     try { Unregister-ScheduledTask -TaskName $WatchTask -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $WatchTask /F | Out-Null }
     # The watcher sees the flag gone and stops by itself within half a minute.
-    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, $WatchStamp, (Join-Path $Dir 'store-id.txt'), (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $Flag, $Req, $Mode, $Orig, $HostsFail, $WatchStamp, $ZoneFile, (Join-Path $Dir 'store-id.txt'), (Join-Path $Dir 'watch-failed.txt') -Force -ErrorAction SilentlyContinue
     try { Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction Stop } catch { schtasks.exe /Delete /TN $Task /F | Out-Null }
     Log 'unlock: done'
 }
@@ -606,7 +650,9 @@ if ($pick) {
     Set-Dns $pick
     if ($was -ne $pick.Name) { Set-Content -Path $Mode -Value $pick.Name -Encoding ASCII; Log ('filter in use: ' + $pick.Name) }
 } elseif ($online) {
-    if ($was -ne 'network') {
+    # Also when an adapter that still has the filter's addresses turns up later (a dock).
+    $left = @(Get-Adapters | Where-Object { Is-Ours @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses) })
+    if (($was -ne 'network') -or ($left.Count -gt 0)) {
         Reset-Dns
         Set-Content -Path $Mode -Value 'network' -Encoding ASCII
         Log 'no filter server answers on this network: using the network DNS until one does'
@@ -624,6 +670,7 @@ foreach ($k in $ForceKeys) { Set-ListPolicy ($k + '\ExtensionInstallForcelist') 
 Set-ListPolicy $FirefoxBlockKey $FirefoxBlock $true
 Set-HostsBlock $true
 Set-Allowed $true
+Keep-Zone ([DateTime]::UtcNow)
 Ensure-Watch
 '@
 
@@ -644,13 +691,21 @@ $Flag = Join-Path (Join-Path $env:ProgramData 'BackLife') 'on.flag'
 $LogDir = Join-Path $env:LOCALAPPDATA 'BackLife'
 $Log = Join-Path $LogDir 'watch.log'
 
-$Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'firefox', 'chromium', 'librewolf', 'waterfox', 'zen', 'thorium', 'arc', 'yandex', 'browser')
+$Browsers = @('chrome', 'msedge', 'brave', 'vivaldi', 'opera', 'opera_gx', 'firefox', 'chromium', 'librewolf', 'waterfox', 'zen', 'thorium', 'arc', 'yandex', 'browser',
+    'duckduckgo', 'floorp', 'mullvadbrowser', 'whale', 'iron', 'maxthon', 'seamonkey', 'palemoon', 'slimjet', 'comet', 'dia', 'iexplore', 'aloha', 'puffin', 'ucbrowser')
+# And whatever else Windows lists as an installed browser.
+foreach ($r in 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE') {
+    foreach ($k in @(Get-ChildItem -Path "$r\Clients\StartMenuInternet" -ErrorAction SilentlyContinue)) {
+        $cmd = "$((Get-ItemProperty -Path "$($k.PSPath)\shell\open\command" -ErrorAction SilentlyContinue).'(default)')"
+        if (($cmd -match '([^\\"]+)\.exe') -and ($matches[1] -ne 'launcher')) { $Browsers += $matches[1].ToLowerInvariant() }
+    }
+}
 
 # The same word lists as the phone app and the extension, written by tools/topics.py.
 # >>> lists (written by tools/topics.py; do not edit here)
-$Sports = '\b(football|footballers?|soccer|futbol|premier league|champions league|europa league|la liga|serie a|bundesliga|ligue 1|uefa|fifa|world cup|euro 20[0-9][0-9]|copa america|ballon d''?or|el clasico|match highlights|all goals|goals and highlights|transfer news|messi|ronaldo|cristiano|neymar|mbappe|haaland|bellingham|vinicius|lamine yamal|mo salah|de bruyne|harry kane|lewandowski|modric|benzema|zidane|maradona|guardiola|mourinho|klopp|ancelotti|real madrid|fc barcelona|barca|manchester united|man united|man utd|manchester city|man city|liverpool fc|arsenal fc|chelsea fc|tottenham|bayern|psg|juventus|inter milan|ac milan|atletico madrid|dortmund|nfl|super bowl|touchdowns?|quarterbacks?|basketball|nba|wnba|euroleague|fiba|march madness|slam dunk|dunks?|lebron|steph(en)? curry|kobe bryant|michael jordan|giannis|jokic|doncic|kevin durant|wembanyama|lakers|celtics|knicks|golden state warriors|chicago bulls)\b'
-$Chess = '\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen''?s gambit|king''?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b'
-$Gaming = '\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur''?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b'
+$Sports = '\b(football|footballers?|soccer|futbol|premier league|champions league|europa league|la ?liga|serie a|bundesliga|ligue 1|uefa|fifa|world cup|euro 20[0-9][0-9]|copa america|ballon d''?or|el clasico|match highlights|full game highlights|all goals(?! (you|i|we|for|in life))|goals and highlights|transfer news|messi|ronaldo|cristiano|neymar|mbappe|haaland|bellingham(?!,? (washington|wa))|vinicius(?! de moraes)|lamine yamal|mo salah|de bruyne|harry kane|lewandowski|modric|benzema|zidane|maradona|guardiola|mourinho|klopp|ancelotti|real madrid|fc barcelona|barca|manchester united|man united|man utd|manchester city|man city|liverpool fc|arsenal fc|chelsea fc|tottenham|bayern(?! reise)|psg|juventus|inter milan|ac milan|atletico madrid|dortmund(?! christmas)|nfl|super bowl|(?<!starship )(?<!rover )touchdowns?(?! on (mars|the moon))|quarterbacks?|basketball|nba|wnba|euroleague|fiba|march madness|slam dunk|(?<!nike )(?<!sb )dunks?(?! (low|high|cleaning))|lebron|steph(en)? curry|kobe bryant|michael jordan|giannis|jokic|doncic|kevin durant|wembanyama|lakers|celtics|knicks|golden state warriors|chicago bulls)\b|\u0445\u04e9\u043b ?\u0431\u04e9\u043c\u0431\u04e9\u0433|\u0441\u0430\u0433\u0441\u0430\u043d ?\u0431\u04e9\u043c\u0431\u04e9\u0433|\u043c\u0435\u0441\u0441\u0438|\u0440\u043e\u043d\u0430\u043b\u0434\u043e'
+$Chess = '\b(chess|lichess|gothamchess|chessbrah|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen''?s gambit|king''?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b'
+$Gaming = '\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|(?<!paper )streamers?(?! api)|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]( ?pro)?|xbox|nintendo|cs ?go|cs:go|cs2(?! (lecture|exam|homework|midterm))|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|(?<!stable )(?<!indian )matchmaking(?! algorithm)|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair(?! cursor)|global elite|(?<!coachella )(?<!festival )lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige(?! (bien|tu|un|una|el|la|lo|que))|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi(?! mumbai)|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|(?<!build )(?<!building )(?<!the )team spirit(?! (at|in|building|activities|activity|games))|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|(?<!aws )cloud9(?! (ide|tutorial))|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta ?([3-6]|v|vi|iv)|gta(?! (housing|real estate|condo))|pubg|(?<!smoke[- ])free fire(?! pit)|mobile legends|mlbb|dota ?2?|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda(?! fitzgerald)|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|(?<!lamborghini )diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield(?! (medicine|tactics|surgery|surgeon|history|tour))|destiny 2|path of exile|baldur''?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock(?! (in|and|or|prevention|avoidance|detection|problem|handling|recovery))|terraria|stardew|hollow knight|silksong|black myth|fall guys|ea ?fc|ea sports fc|fc ?2[4-9]|fifa ?2[0-9]|ultimate team|efootball|nba ?2k ?[0-9]*|clash royale|clash of clans|brawl stars)\b|\u043a\u0438\u0431\u0435\u0440 ?\u0441\u043f\u043e\u0440\u0442|\u043f\u0430\u0431\u0433|\u0432\u0438\u0434\u0435\u043e \u0442\u043e\u0433\u043b\u043e\u043e\u043c'
 # <<< lists
 
 function Log([string]$m) {
@@ -665,9 +720,12 @@ function Log([string]$m) {
 }
 
 function Get-Topic([string]$text) {
-    $t = "$text".ToLowerInvariant()
-    if ($t -match $Sports) { return 'sports' }
-    if (($t -match $Gaming) -and ($t -notmatch $Chess)) { return 'gaming' }
+    $t = "$text"
+    try { $t = $t.Normalize([Text.NormalizationForm]::FormKD) -replace '\p{Mn}', '' } catch { } # accents off
+    $t = ($t -replace '[\u2018\u2019]', "'").ToLowerInvariant()
+    $isChess = ($t -match $Chess)
+    if ($(if ($isChess) { $t -replace '\bworld cup\b', ' ' } else { $t }) -match $Sports) { return 'sports' }
+    if (($t -match $Gaming) -and -not $isChess) { return 'gaming' }
     return $null
 }
 
@@ -678,10 +736,10 @@ function Get-Topic([string]$text) {
 $AdultParts = @(
     'porn', 'xvideos', 'xnxx', 'xhamster', 'redtube', 'youporn', 'spankbang', 'eporner', 'tube8.', 'youjizz', 'brazzers', 'onlyfans',
     'fansly', 'chaturbate', 'stripchat', 'bongacams', 'cam4.', 'myfreecams', 'livejasmin', 'rule34', 'nhentai', 'hanime.', 'hentai', 'e621.',
-    'motherless.', 'tnaflix', 'beeg.com', 'thumbzilla', 'erome.', 'fapello', 'coomer.', 'nsfw', 'blowjob', 'handjob', 'cumshot', 'creampie',
-    'gangbang', 'deepthroat', 'camgirl', 'masturbat', 'sexvid', 'sextube', 'sexcam', 'doujin', 'ahegao', 'futanari', 'oppai', 'gelbooru',
+    'motherless.', 'tnaflix', 'beeg.com', 'thumbzilla', 'fapello', 'coomer.', 'nsfw', 'blowjob', 'handjob', 'cumshot', 'creampie',
+    'gangbang', 'deepthroat', 'camgirl', 'masturbat', 'sexvid', 'sextube', 'doujin', 'ahegao', 'futanari', 'oppai', 'gelbooru',
     'danbooru', 'sankaku', 'literotica', 'camwhores', 'bukkake', 'titjob', 'upskirt', 'cameltoe', 'stepmom', 'stepsis', 'stepsister', 'stepdaughter',
-    'uncensored', 'softcore', 'stripper', 'striptease', 'r-18', 'playboy'
+    'uncensored', 'softcore', 'striptease', 'playboy'
 )
 $AdultWords = @(
     'sex', 'sexy', 'sexo', 'xxx', 'nude', 'nudes', 'nudity', 'naked', 'boobs', 'tits', 'pussy', 'milf',
@@ -699,6 +757,8 @@ function Test-Explicit([string]$site, [string]$path, [string]$query) {
     $all = ($site + $path + '?' + $query)
     try { $all = [Uri]::UnescapeDataString($all.Replace('+', ' ')) } catch { }
     foreach ($part in $AdultParts) { if ($all.Contains($part)) { return $true } }
+    # "chapter-18", "jerome.gov" and "sussexcampus" have these inside; they do not count.
+    if ($all -match '(^|[^a-z])(r-18([^0-9]|$)|erome\.)|(?<!sus|es|middle)sexcam(?!p)') { return $true }
     $words = @($site -split '[^a-z0-9]+')
     foreach ($pair in ($query -split '&')) {
         $eq = $pair.IndexOf('=')
@@ -728,7 +788,17 @@ function Test-MediaSearch([string]$address) {
 
 # The BackLife extension ends the title of every page it runs on with " ~" (common.js).
 # The browser then adds its own name after it: "... - YouTube ~ - Google Chrome".
-function Test-Marked([string]$title) { return ("$title" -match ' ~( [-\u2014] |$)') }
+# Edge puts the number of other tabs in between: "... - YouTube ~ and 2 more pages - Personal
+# - Microsoft Edge". A search for "cats ~" is not the mark: there the site's name follows it.
+function Test-Marked([string]$title) {
+    return (("$title" -match ' ~( [-\u2014] |$| \D{1,20}\d+ )') -and ("$title" -notmatch ' ~ - YouTube(?! ~)'))
+}
+
+# The page's own title: without the browser's name, profile and tab count behind it.
+function Get-PageTitle([string]$title) {
+    $t = "$title" -replace '( - (Personal|Work|Guest|Profile \d+))? [-\u2014] [^-\u2014]*(Chrome|Edge|Brave|Vivaldi|Firefox|Opera|Chromium|LibreWolf|Waterfox)[^-\u2014]*$', ''
+    return ($t -replace ' and \d+ more pages?$', '').Trim()
+}
 
 # A real page title, as opposed to the bare address a tab shows while it is still loading.
 function Test-Rendered([string]$title) {
@@ -763,6 +833,9 @@ function Get-Verdict([string]$url, [string]$title) {
     if ($site) {
         if (Test-Explicit $site $path $query) { return 'adult' }
         if (Test-MediaSearch $u) { return 'media-search' }
+    } elseif ($u) {
+        # Firefox can show the words that were searched for in place of the address.
+        if (Test-Explicit '' '' ('q=' + [Uri]::EscapeDataString($u))) { return 'adult' }
     }
     $marked = Test-Marked $title
     if (On 'tiktok.com') { return 'tiktok' }
@@ -801,10 +874,12 @@ function Get-Verdict([string]$url, [string]$title) {
         if ($topic) { return $topic }
         return 'no-extension'
     }
+    # Nor could it be read in a site installed as an app, or while the address bar is in use.
+    if ((-not $site) -and (-not $marked) -and ((Get-PageTitle $title) -match '(^|[|\u2022-] |\) )(instagram|facebook)( photos and videos)?$')) { return 'no-extension' }
     return $null
 }
 
-if ($env:BL_WATCH_TEST) { return } # only the functions above: for checking them without Windows
+if ($env:BL_WATCH_TEST -and -not (Test-Path $Flag)) { return } # only the functions above: for checking them without Windows
 
 if (-not (Test-Path $Flag)) { return }
 $mutex = New-Object System.Threading.Mutex($false, 'Local\BackLifeWatch')
@@ -981,6 +1056,8 @@ $lastNotice = [DateTime]::MinValue
 $ExtDir = Join-Path (Join-Path $env:ProgramData 'BackLife') 'ext'
 $tick = 0
 $seenBefore = ''
+$box = $null
+$boxWait = $null
 while ($true) {
     Start-Sleep -Milliseconds 1000
     $tick++
@@ -991,7 +1068,9 @@ while ($true) {
         # The same finding twice in a row, a second apart. Once is not enough: for a moment
         # after an address is entered, the bar shows the new page and the title the old one.
         $seenNow = ''
-        if ($s -and $s.Browser -and $s.Verdict) { $seenNow = "$($s.Handle)|$($s.Verdict)|$($s.Url)|$($s.Title)" }
+        if ($s -and $s.Browser -and $s.Verdict) { $seenNow = "$($s.Handle)|$($s.Verdict)" }
+        # Flicking through Shorts changes the address and title every time: there the finding is enough.
+        if ($seenNow -and (@('shorts', 'reels', 'tiktok', 'adult', 'media-search') -notcontains $s.Verdict)) { $seenNow += "|$($s.Url)|$($s.Title)" }
         $twice = ($seenNow -ne '') -and ($seenNow -eq $seenBefore)
         $seenBefore = $seenNow
         if ($s -and $s.Browser -and (-not $s.Verdict)) { $awayTries.Remove($s.Handle.ToInt64()) } # all is well in that window
@@ -1011,13 +1090,15 @@ while ($true) {
                 if ($where.Length -gt 70) { $where = $where.Substring(0, 70) }
                 Log ($(if ($sent) { 'sent a tab to the extensions page (' } else { 'closed a tab (' }) + $s.Verdict + ') ' + $s.Proc + ' ' + $where)
                 # Say why, or a tab that keeps closing looks like a broken browser. Not often.
-                if (($s.Verdict -eq 'no-extension') -and (((Get-Date) - $lastNotice).TotalMinutes -gt 10)) {
+                if (($s.Verdict -eq 'no-extension') -and (((Get-Date) - $lastNotice).TotalMinutes -gt 10) -and ((-not $boxWait) -or $boxWait.IsCompleted)) {
                     $lastNotice = Get-Date
                     try {
-                        [void][System.Windows.Forms.MessageBox]::Show(
-                            "YouTube, Instagram and Facebook only open where the BackLife extension is added. Each Chrome profile needs it added once.`n`nOn the extensions page (chrome://extensions): switch on Developer mode, click Load unpacked and choose`n`n" + $ExtDir + "`n`nThen open the site again.",
-                            'BackLife', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information,
-                            [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly)
+                        # In a thread of its own: this one must go on watching while the box is open.
+                        $text = "YouTube, Instagram and Facebook only open where the BackLife extension is added. Each Chrome profile needs it added once.`n`nOn the extensions page (chrome://extensions): switch on Developer mode, click Load unpacked and choose`n`n" + $ExtDir + "`n`nThen open the site again."
+                        if ($box) { $box.Dispose() }
+                        $box = [PowerShell]::Create()
+                        [void]$box.AddScript({ param($t) Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($t, 'BackLife', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly) }).AddArgument($text)
+                        $boxWait = $box.BeginInvoke()
                     } catch { }
                     $seenBefore = ''
                 }
@@ -1049,10 +1130,11 @@ $ExtFiles['common.js'] = @'
   // The watcher on the computer (tools/pc/BackLifePC.cmd) reads window titles. A page of
   // these sites whose title lacks this mark is a page this extension is not running on
   // (removed, switched off, another browser), and the watcher closes it. Keep the two alike.
+  // Long titles (a whole Instagram caption) are cut: the watcher reads only so many letters.
   var MARK = ' ~';
   function mark() {
     var t = document.title;
-    if (t && t.slice(-MARK.length) !== MARK) document.title = t + MARK;
+    if (t && t.slice(-MARK.length) !== MARK) document.title = t.slice(0, 300) + MARK;
   }
   // Only <head> is watched, where <title> lives: the page itself changes constantly.
   function watchHead() {
@@ -1068,17 +1150,22 @@ $ExtFiles['common.js'] = @'
 
   // ---- topics: the same word lists as Topics.kt on the phone, written by tools/topics.py
   // >>> lists (written by tools/topics.py; do not edit here)
-  var SPORTS = /\b(football|footballers?|soccer|futbol|premier league|champions league|europa league|la liga|serie a|bundesliga|ligue 1|uefa|fifa|world cup|euro 20[0-9][0-9]|copa america|ballon d'?or|el clasico|match highlights|all goals|goals and highlights|transfer news|messi|ronaldo|cristiano|neymar|mbappe|haaland|bellingham|vinicius|lamine yamal|mo salah|de bruyne|harry kane|lewandowski|modric|benzema|zidane|maradona|guardiola|mourinho|klopp|ancelotti|real madrid|fc barcelona|barca|manchester united|man united|man utd|manchester city|man city|liverpool fc|arsenal fc|chelsea fc|tottenham|bayern|psg|juventus|inter milan|ac milan|atletico madrid|dortmund|nfl|super bowl|touchdowns?|quarterbacks?|basketball|nba|wnba|euroleague|fiba|march madness|slam dunk|dunks?|lebron|steph(en)? curry|kobe bryant|michael jordan|giannis|jokic|doncic|kevin durant|wembanyama|lakers|celtics|knicks|golden state warriors|chicago bulls)\b/;
-  var CHESS = /\b(chess|lichess|gothamchess|chessbrah|checkmate|grandmasters?|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen'?s gambit|king'?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b/;
-  var GAMING = /\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|streamers?|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]|xbox|nintendo|cs ?go|cs:go|cs2|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|matchmaking|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair|global elite|lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|team spirit|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|cloud9|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta|pubg|free fire|mobile legends|mlbb|dota|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield|destiny 2|path of exile|baldur'?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock|terraria|stardew|hollow knight|fall guys|ea fc|ea sports fc|fc 2[4-9]|fifa 2[0-9]|ultimate team|efootball|nba 2k[0-9]*|clash royale|clash of clans|brawl stars)\b/;
+  var SPORTS = /\b(football|footballers?|soccer|futbol|premier league|champions league|europa league|la ?liga|serie a|bundesliga|ligue 1|uefa|fifa|world cup|euro 20[0-9][0-9]|copa america|ballon d'?or|el clasico|match highlights|full game highlights|all goals(?! (you|i|we|for|in life))|goals and highlights|transfer news|messi|ronaldo|cristiano|neymar|mbappe|haaland|bellingham(?!,? (washington|wa))|vinicius(?! de moraes)|lamine yamal|mo salah|de bruyne|harry kane|lewandowski|modric|benzema|zidane|maradona|guardiola|mourinho|klopp|ancelotti|real madrid|fc barcelona|barca|manchester united|man united|man utd|manchester city|man city|liverpool fc|arsenal fc|chelsea fc|tottenham|bayern(?! reise)|psg|juventus|inter milan|ac milan|atletico madrid|dortmund(?! christmas)|nfl|super bowl|(?<!starship )(?<!rover )touchdowns?(?! on (mars|the moon))|quarterbacks?|basketball|nba|wnba|euroleague|fiba|march madness|slam dunk|(?<!nike )(?<!sb )dunks?(?! (low|high|cleaning))|lebron|steph(en)? curry|kobe bryant|michael jordan|giannis|jokic|doncic|kevin durant|wembanyama|lakers|celtics|knicks|golden state warriors|chicago bulls)\b|\u0445\u04e9\u043b ?\u0431\u04e9\u043c\u0431\u04e9\u0433|\u0441\u0430\u0433\u0441\u0430\u043d ?\u0431\u04e9\u043c\u0431\u04e9\u0433|\u043c\u0435\u0441\u0441\u0438|\u0440\u043e\u043d\u0430\u043b\u0434\u043e/;
+  var CHESS = /\b(chess|lichess|gothamchess|chessbrah|carlsen|hikaru|levy rozman|gukesh|praggnanandhaa|pragg|nepomniachtchi|firouzja|caruana|kasparov|bobby fischer|stockfish|sicilian defen[cs]e|queen'?s gambit|king'?s indian|caro[- ]kann|london system|en passant|agadmator|naroditsky|anna cramling|botez|eric rosen)\b/;
+  var GAMING = /\b(gameplay|gaming|gamers?|esports|e-sports|speedruns?|(?<!paper )streamers?(?! api)|twitch (clips?|streams?|streamers?)|video games?|pc games?|mobile games?|battle royale|playstation|ps[45]( ?pro)?|xbox|nintendo|cs ?go|cs:go|cs2(?! (lecture|exam|homework|midterm))|cs 1\.6|counter[- ]?strike|standoff 2|faceit|hltv|esea|(?<!stable )(?<!indian )matchmaking(?! algorithm)|awp|awper|wallbang|no[- ]?scope|frag ?movie|crosshair(?! cursor)|global elite|(?<!coachella )(?<!festival )lineups|eco round|pistol round|1v[2-5]|s1mple|zywoo|m0nesy|monesy|ropz|dev1ce|b1t|aleksib|karrigan|twistzz|elige(?! (bien|tu|un|una|el|la|lo|que))|stewie2k|coldzera|kennys|olofmeister|sh1ro|ax1le|xantares|woxic|hooxi|dupreeh|xyp9x|gla1ve|mezii|flamez|spinx|torzsi|xertion|siuhy|jimpphat|brollan|w0nderful|zont1x|magixx|donk|techno4k|senzu|mzinho|natus vincere|navi(?! mumbai)|faze clan|g2 esports|team vitality|astralis|mousesports|mouz|(?<!build )(?<!building )(?<!the )team spirit(?! (at|in|building|activities|activity|games))|virtus\.?pro|team liquid|fnatic|ninjas in pyjamas|eternal fire|mongolz|(?<!aws )cloud9(?! (ide|tutorial))|furia esports|esl pro league|esl one|iem (katowice|cologne|rio|dallas|chengdu|sydney)|intel extreme masters|blast premier|pgl|valorant|vct|tenz|aspas|demon1|derke|zekken|f0rsaken|sinatraa|kyedae|shahzam|paper rex|100 thieves|evil geniuses|karmine corp|team heretics|fortnite|minecraft|roblox|gta ?([3-6]|v|vi|iv)|gta(?! (housing|real estate|condo))|pubg|(?<!smoke[- ])free fire(?! pit)|mobile legends|mlbb|dota ?2?|league of legends|lol esports|wild rift|honor of kings|call of duty|warzone 2|cod mobile|codm|apex legends|overwatch|rainbow six|rocket league|genshin|honkai|wuthering waves|zenless|elden ring|dark souls|sekiro|bloodborne|god of war|the last of us|red dead|rdr2|cyberpunk 2077|witcher 3|skyrim|zelda(?! fitzgerald)|pokemon|tekken|street fighter|mortal kombat|smash bros|world of warcraft|hearthstone|(?<!lamborghini )diablo|starcraft|age of empires|cities skylines|sims 4|tarkov|dayz|battlefield(?! (medicine|tactics|surgery|surgeon|history|tour))|destiny 2|path of exile|baldur'?s gate|hogwarts legacy|palworld|lethal company|helldivers|marvel rivals|deadlock(?! (in|and|or|prevention|avoidance|detection|problem|handling|recovery))|terraria|stardew|hollow knight|silksong|black myth|fall guys|ea ?fc|ea sports fc|fc ?2[4-9]|fifa ?2[0-9]|ultimate team|efootball|nba ?2k ?[0-9]*|clash royale|clash of clans|brawl stars)\b|\u043a\u0438\u0431\u0435\u0440 ?\u0441\u043f\u043e\u0440\u0442|\u043f\u0430\u0431\u0433|\u0432\u0438\u0434\u0435\u043e \u0442\u043e\u0433\u043b\u043e\u043e\u043c/;
   // <<< lists
   // Chess is allowed, and excuses a video from the gaming list.
-  BL.isChess = function (text) { return CHESS.test(String(text || '').toLowerCase()); };
+  // Accents and curly quotes are taken off first: "Doncic" and "Don\u010di\u0107" are one word.
+  function plain(text) {
+    return String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019]/g, "'").toLowerCase();
+  }
+  BL.isChess = function (text) { return CHESS.test(plain(text)); };
   // "sports", "gaming" or null
   BL.banned = function (text) {
-    var t = String(text || '').toLowerCase();
-    if (SPORTS.test(t)) return 'sports';
-    if (GAMING.test(t) && !CHESS.test(t)) return 'gaming';
+    var t = plain(text);
+    var chess = CHESS.test(t);
+    if (SPORTS.test(chess ? t.replace(/\bworld cup\b/g, ' ') : t)) return 'sports'; // chess has a World Cup too
+    if (GAMING.test(t) && !chess) return 'gaming';
     return null;
   };
 
@@ -1104,6 +1191,8 @@ $ExtFiles['common.js'] = @'
   }
   BL.block = function (title, line, href, linkText) {
     BL.unblock();
+    // A video in full screen would stay on top of the cover.
+    try { if (document.fullscreenElement) document.exitFullscreen().catch(function () {}); } catch (e) {}
     cover = el('div', 'position:fixed;inset:0;z-index:2147483647;background:#0f0f0f;color:#f1f1f1;display:flex;' +
       'flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;' +
       'font:16px/1.5 system-ui,"Segoe UI",Roboto,Arial,sans-serif');
@@ -1128,7 +1217,7 @@ $ExtFiles['common.js'] = @'
     if (pauser) { clearInterval(pauser); pauser = 0; }
     if (cover) { try { cover.remove(); } catch (e) {} cover = null; }
   };
-  BL.blocked = function () { return !!cover; };
+  BL.blocked = function () { return !!cover && cover.isConnected; };
 
   // ---- a short line at the bottom, to say why the page changed
   BL.toast = function (text) {
@@ -1155,6 +1244,8 @@ $ExtFiles['common.js'] = @'
   } catch (e) {}
 
   // ---- the address changes without a page load on all of these sites: keep looking
+  // The path as the site understands it, however it was typed ("//shorts/x").
+  BL.path = function (u) { return u.pathname.replace(/\/{2,}/g, '/'); };
   BL.onUrl = function (fn) {
     var last = null;
     var prev = '';
@@ -1179,7 +1270,8 @@ $ExtFiles['common.js'] = @'
       var night = BL.isNight();
       if (night && !on) { on = true; BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here at night.'); }
       if (night && on && !BL.blocked()) BL.block(siteName + ' is closed until 06:00', 'Same as on your phone: nothing here at night.');
-      if (!night && on) { on = false; BL.unblock(); }
+      // The site's own script stopped at the cover, so there are no rules on this page yet.
+      if (!night && on) { on = false; location.reload(); }
       return night;
     };
     setInterval(check, 5000);
@@ -1219,18 +1311,20 @@ $ExtFiles['fb.js'] = @'
   'use strict';
   var BL = window.BL;
   var SAFE = '/notifications/';
+  // Facebook itself under all its names (mbasic, touch, mn-mn...), not its business pages.
+  if (!/^((www|web|m|mbasic|touch|free|d|x|iphone|[a-z]{2,3}-[a-z]{2,4})\.)?facebook\.com$/.test(location.hostname)) return;
   if (BL.nightGuard('Facebook')) return;
 
   function sentReel(id) { try { return sessionStorage.getItem('backlife-reel') === id; } catch (e) { return false; } }
   function allowReel(id) { try { sessionStorage.setItem('backlife-reel', id); } catch (e) {} }
 
   function refuse(u, cameFrom) {
-    var p = u.pathname;
+    var p = BL.path(u);
     if (p === '/' || p === '/home.php') return 'Home is off';
-    var m = /^\/reel\/([^/]+)/.exec(p);
+    var m = /^\/reel\/([^/]+)/i.exec(p);
     if (m) {
       var fromChat = /^\/messages(\/|$)/.test(cameFrom || '');
-      if (!fromChat) {
+      if (!fromChat && !cameFrom) { // see ig.js
         try {
           var r = new URL(document.referrer);
           fromChat = /(^|\.)messenger\.com$/.test(r.hostname) || /^\/messages(\/|$)/.test(r.pathname);
@@ -1239,7 +1333,7 @@ $ExtFiles['fb.js'] = @'
       if (fromChat) allowReel(m[1]);
       return sentReel(m[1]) ? null : 'Reels are off';
     }
-    if (/^\/(reel|reels|watch|marketplace|stories|gaming)(\/|$)/.test(p)) return 'That part is off';
+    if (/^\/(reel|reels|watch|marketplace|stories|gaming)(\/|$)/i.test(p)) return 'That part is off';
     if (/^\/groups\/feed(\/|$)/.test(p)) return 'That feed is off';
     return null;
   }
@@ -1280,22 +1374,24 @@ $ExtFiles['ig.js'] = @'
   function allowReel(id) { try { sessionStorage.setItem('backlife-reel', id); } catch (e) {} }
 
   function refuse(u, cameFrom) {
-    var p = u.pathname;
+    var p = BL.path(u);
     if (p === '/') return 'Home is off';
-    if (/^\/explore(\/|$)/.test(p)) return 'Explore is off';
-    if (/^\/stories\//.test(p)) return 'Stories are off';
-    if (/^\/[^/]+\/saved(\/|$)/.test(p)) return 'Saved is off';
-    if (/^\/[^/]+\/reels(\/|$)/.test(p)) return 'Reels are off';
-    var m = /^\/reels?\/([^/]+)/.exec(p);
+    if (/^\/explore(\/|$)/i.test(p)) return 'Explore is off';
+    if (/^\/stories\//i.test(p)) return 'Stories are off';
+    if (/^\/[^/]+\/saved(\/|$)/i.test(p)) return 'Saved is off';
+    if (/^\/[^/]+\/reels(\/|$)/i.test(p)) return 'Reels are off';
+    var m = /^\/(?:[^/]+\/)?reels?\/([^/]+)/i.exec(p);
     if (m) {
       // One opened straight from a chat is one a friend sent: that reel, and only it.
       var fromChat = /^\/direct(\/|$)/.test(cameFrom || '');
-      if (!fromChat) { try { fromChat = /\/direct\//.test(new URL(document.referrer).pathname); } catch (e) {} }
-      if (fromChat && /^\/reel\//.test(p)) allowReel(m[1]);
-      if (sentReel(m[1]) && /^\/reel\//.test(p)) return null;
+      // The page that led here counts for the first address only: it stays the same for as
+      // long as the tab moves around inside Instagram.
+      if (!fromChat && !cameFrom) { try { fromChat = /\/direct\//.test(new URL(document.referrer).pathname); } catch (e) {} }
+      if (fromChat && !/\/reels\//i.test(p)) allowReel(m[1]);
+      if (sentReel(m[1]) && !/\/reels\//i.test(p)) return null;
       return 'Reels are off';
     }
-    if (/^\/reels(\/|$)/.test(p)) return 'Reels are off';
+    if (/^\/reels(\/|$)/i.test(p)) return 'Reels are off';
     return null;
   }
 
@@ -1312,7 +1408,7 @@ $ExtFiles['manifest.json'] = @'
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
   "icons": {
     "16": "icon16.png",
@@ -1325,7 +1421,8 @@ $ExtFiles['manifest.json'] = @'
         "*://*.youtube.com/*",
         "*://*.instagram.com/*",
         "*://*.facebook.com/*",
-        "*://*.tiktok.com/*"
+        "*://*.tiktok.com/*",
+        "*://*.youtube-nocookie.com/*"
       ],
       "js": [
         "common.js"
@@ -1373,10 +1470,15 @@ $ExtFiles['manifest.json'] = @'
     },
     {
       "matches": [
-        "*://www.facebook.com/*",
-        "*://web.facebook.com/*",
-        "*://m.facebook.com/*",
-        "*://facebook.com/*"
+        "*://*.facebook.com/*"
+      ],
+      "exclude_matches": [
+        "*://business.facebook.com/*",
+        "*://adsmanager.facebook.com/*",
+        "*://developers.facebook.com/*",
+        "*://l.facebook.com/*",
+        "*://lm.facebook.com/*",
+        "*://upload.facebook.com/*"
       ],
       "js": [
         "common.js",
@@ -1396,9 +1498,29 @@ $ExtFiles['manifest.json'] = @'
         "tt.js"
       ],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*.youtube-nocookie.com/*"
+      ],
+      "js": [
+        "common.js",
+        "off.js"
+      ],
+      "run_at": "document_start"
     }
   ]
 }
+'@
+$ExtFiles['off.js'] = @'
+// BackLife: the bare player YouTube offers to other sites, opened as a page of its own.
+// None of the rules could look inside it.
+(function () {
+  'use strict';
+  var show = function () { window.BL.block('This player is off', 'Open the video on YouTube itself.', 'https://www.youtube.com/feed/you', 'Go to YouTube'); };
+  show();
+  setInterval(function () { if (!window.BL.blocked()) show(); }, 1000);
+})();
 '@
 $ExtFiles['tt.js'] = @'
 // BackLife: TikTok is off altogether.
@@ -1426,6 +1548,7 @@ $ExtFiles['yt-main.js'] = @'
       document.dispatchEvent(new CustomEvent('backlife-video', {
         detail: JSON.stringify({
           id: vd.videoId,
+          playing: !!(p.getPlayerState && p.getPlayerState() === 1),
           title: vd.title || '',
           author: vd.author || '',
           keywords: (vd.keywords || []).slice(0, 60),
@@ -1475,6 +1598,7 @@ ytd-watch-next-secondary-results-renderer,
 .ytp-autonav-endscreen-countdown-overlay,
 .ytp-pause-overlay,
 .ytp-suggestion-set,
+ytd-watch-flexy:not([playlist]) .ytp-next-button,
 
 /* The left rail: Home, Subscriptions and the browse-by-topic entries */
 ytd-guide-entry-renderer:has(a#endpoint[href="/"]),
@@ -1509,10 +1633,12 @@ $ExtFiles['yt.js'] = @'
 
   // Where an address must not be opened, the reason. Otherwise null.
   function refuse(u) {
-    var p = u.pathname;
+    var p = BL.path(u);
     if (p === '/' || p === '/index') return 'Home is off';
-    if (/^\/(shorts|hashtag\/shorts|feed\/shorts)(\/|$)/.test(p)) return 'Shorts are off';
-    if (/^\/(feed\/(subscriptions|trending|explore|storefront|news_destination|sports)|gaming)(\/|$)/.test(p)) return 'That feed is off';
+    if (/^\/(shorts|hashtag\/shorts|feed\/shorts)(\/|$)/i.test(p)) return 'Shorts are off';
+    // Of the /feed/ pages only one's own are open. The two channels are YouTube's own Music
+    // and Live pages, which are feeds.
+    if (/^\/(feed\/(?!(you|history|playlists|library|channels|downloads|notifications|clips|my_videos)(\/|$))|(gaming|playables|podcasts)(\/|$)|channel\/(UC-9-kyTW8ZkZNDHQJ6FgpwQ|UC4R8DWoMoI7CAwX8_LjQHig)(\/|$))/i.test(p)) return 'That feed is off';
     if (u.searchParams.get('list') === 'LL') return 'Liked videos is off';
     if (p === '/results') {
       var topic = BL.banned(u.searchParams.get('search_query') || '');
@@ -1523,7 +1649,14 @@ $ExtFiles['yt.js'] = @'
 
   var judged = '';   // the video id the topic check has already passed
   var current = '';  // the video id in the address now
-  function videoId(u) { return u.pathname === '/watch' ? (u.searchParams.get('v') || '') : ''; }
+  var mini = false;  // covered because of the small player, not the page
+  var since = 0;     // when that page was opened
+  function videoId(u) {
+    var p = BL.path(u);
+    if (p === '/watch') return u.searchParams.get('v') || '';
+    var m = /^\/(?:live|embed|v)\/([^/]+)/.exec(p);
+    return m ? m[1] : '';
+  }
 
   BL.onUrl(function (u) {
     if (BL.isNight()) return;
@@ -1532,6 +1665,8 @@ $ExtFiles['yt.js'] = @'
     BL.unblock(); // a new page: whatever was covered is gone
     current = videoId(u);
     judged = '';
+    mini = false;
+    since = Date.now();
     autoplayTries = 0;
   });
   document.addEventListener('yt-navigate-start', function () {
@@ -1546,19 +1681,26 @@ $ExtFiles['yt.js'] = @'
   document.addEventListener('backlife-video', function (ev) {
     var v;
     try { v = JSON.parse(ev.detail); } catch (e) { return; }
-    if (!v || !current || v.id !== current || judged === v.id || BL.blocked()) return;
+    if (!v || BL.isNight() || judged === v.id) return;
+    // On a video's page: that video. Elsewhere: one that plays on in the small player.
+    if (current ? v.id !== current : !v.playing) {
+      if (!current && mini) { mini = false; BL.unblock(); } // stopped: the page itself was fine
+      return;
+    }
     var text = [v.title, v.author, (v.keywords || []).join(' | ')].join(' | ');
     var topic = BL.banned(text);
     // YouTube's own "Gaming" category counts too, unless it is chess, which is filed there.
     if (!topic && v.category === 'Gaming' && !BL.isChess(text)) topic = 'gaming';
-    if (topic) ban(topic); else judged = v.id;
+    if (topic) { if (!BL.blocked()) { ban(topic); mini = !current; } }
+    else { judged = v.id; BL.unblock(); }
   });
 
-  // The same, by what is written on the page, in case the player says nothing.
+  // The same, by what is written on the page, in case the player says nothing. Not at once:
+  // for a moment after moving to another video the page still shows the last one's title.
   var autoplayTries = 0;
   setInterval(function () {
     if (BL.isNight() || !current) return;
-    if (!BL.blocked()) {
+    if (!BL.blocked() && judged !== current && Date.now() - since > 5000) {
       var h = document.querySelector('ytd-watch-metadata h1');
       var c = document.querySelector('ytd-watch-metadata ytd-channel-name');
       var topic = BL.banned((h ? h.textContent : '') + ' | ' + (c ? c.textContent : ''));
@@ -1579,13 +1721,26 @@ $ExtFiles['yt.js'] = @'
     var cards = document.querySelectorAll(CARDS);
     for (var i = 0; i < cards.length; i++) {
       var card = cards[i];
-      var text = (card.textContent || '').replace(/\s+/g, ' ').slice(0, 400);
+      // Title and channel only. A description may mention a game in passing.
+      var parts = card.querySelectorAll('#video-title, h3, ytd-channel-name, .yt-content-metadata-view-model__metadata-text');
+      var text = '';
+      for (var j = 0; j < parts.length && j < 8; j++) text += parts[j].textContent + ' | ';
+      text = (text || card.textContent || '').replace(/\s+/g, ' ').slice(0, 400);
       if (seen.get(card) === text) continue;
       seen.set(card, text);
       if (BL.banned(text)) card.style.setProperty('display', 'none', 'important');
       else if (card.style.display === 'none') card.style.removeProperty('display');
     }
   }
+  // Shift+N plays the video YouTube picked. In a playlist it is the owner's own next one.
+  window.addEventListener('keydown', function (e) {
+    if (e.shiftKey && (e.key === 'N' || e.key === 'n') && !/[?&]list=/.test(location.search) &&
+        !/^(INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '') && !(e.target && e.target.isContentEditable)) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+  }, true);
+
   var due = 0;
   function soon() { if (!due) due = setTimeout(function () { due = 0; sweep(); }, 350); }
   function start() {
@@ -1702,9 +1857,9 @@ function Register-Guard {
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
         $boot = New-ScheduledTaskTrigger -AtStartup
         try {
-            $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -ErrorAction Stop
+            $every = New-ScheduledTaskTrigger -Once -At ([DateTime]'2020-01-01') -RepetitionInterval (New-TimeSpan -Minutes 2) -ErrorAction Stop
         } catch {
-            $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 9000)
+            $every = New-ScheduledTaskTrigger -Once -At ([DateTime]'2020-01-01') -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 9000)
         }
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
         # S-1-5-18 is SYSTEM under any Windows language.
@@ -1798,6 +1953,16 @@ function Show-Status {
     }
 }
 
+# Windows lets every program add files to a folder under ProgramData. The unlock request is a
+# file in there with a date in it, so any program could have written one dated last month and
+# been rid of the lock two minutes later. Only administrators and the system may write now.
+function Protect-Dir {
+    icacls.exe $Dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -eq 0) { icacls.exe "$Dir\*" /reset /T /C /Q | Out-Null }
+    else { Write-Host '  (could not protect the BackLife folder. Send Claude a photo of this window.)' }
+}
+
 function Turn-On {
     $repair = Test-Path $Flag
     if (-not $repair) {
@@ -1815,6 +1980,8 @@ function Turn-On {
     }
     try {
         if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
+        if (-not $repair) { Remove-Item -Path $Req -Force -ErrorAction SilentlyContinue }
+        Protect-Dir
         Set-Content -Path $Guard -Value $GuardText -Encoding ASCII -ErrorAction Stop
         Set-Content -Path $Watch -Value $WatchText -Encoding ASCII -ErrorAction Stop
         if ($StoreItemId -match '^[a-p]{32}$') { Set-Content -Path $StoreIdFile -Value $StoreItemId -Encoding ASCII -ErrorAction Stop }
@@ -1856,6 +2023,7 @@ function Ask-Unlock {
     Set-Content -Path $Req -Value $now.ToString('o') -Encoding ASCII
     Write-Host ('  Noted. It comes off on ' + $now.AddDays($WaitDays).ToLocalTime().ToString('dddd d MMMM, HH:mm') + ', by itself.')
     Write-Host '  You can cancel the request any time before then (choice 4).'
+    Write-Host '  (The browser extension stays until you remove it yourself on the extensions page.)'
 }
 
 function Cancel-Unlock {

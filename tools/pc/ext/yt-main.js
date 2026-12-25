@@ -15,6 +15,7 @@
       document.dispatchEvent(new CustomEvent('backlife-video', {
         detail: JSON.stringify({
           id: vd.videoId,
+          playing: !!(p.getPlayerState && p.getPlayerState() === 1),
           title: vd.title || '',
           author: vd.author || '',
           keywords: (vd.keywords || []).slice(0, 60),

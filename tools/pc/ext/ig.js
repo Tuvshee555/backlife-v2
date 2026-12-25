@@ -10,22 +10,24 @@
   function allowReel(id) { try { sessionStorage.setItem('backlife-reel', id); } catch (e) {} }
 
   function refuse(u, cameFrom) {
-    var p = u.pathname;
+    var p = BL.path(u);
     if (p === '/') return 'Home is off';
-    if (/^\/explore(\/|$)/.test(p)) return 'Explore is off';
-    if (/^\/stories\//.test(p)) return 'Stories are off';
-    if (/^\/[^/]+\/saved(\/|$)/.test(p)) return 'Saved is off';
-    if (/^\/[^/]+\/reels(\/|$)/.test(p)) return 'Reels are off';
-    var m = /^\/reels?\/([^/]+)/.exec(p);
+    if (/^\/explore(\/|$)/i.test(p)) return 'Explore is off';
+    if (/^\/stories\//i.test(p)) return 'Stories are off';
+    if (/^\/[^/]+\/saved(\/|$)/i.test(p)) return 'Saved is off';
+    if (/^\/[^/]+\/reels(\/|$)/i.test(p)) return 'Reels are off';
+    var m = /^\/(?:[^/]+\/)?reels?\/([^/]+)/i.exec(p);
     if (m) {
       // One opened straight from a chat is one a friend sent: that reel, and only it.
       var fromChat = /^\/direct(\/|$)/.test(cameFrom || '');
-      if (!fromChat) { try { fromChat = /\/direct\//.test(new URL(document.referrer).pathname); } catch (e) {} }
-      if (fromChat && /^\/reel\//.test(p)) allowReel(m[1]);
-      if (sentReel(m[1]) && /^\/reel\//.test(p)) return null;
+      // The page that led here counts for the first address only: it stays the same for as
+      // long as the tab moves around inside Instagram.
+      if (!fromChat && !cameFrom) { try { fromChat = /\/direct\//.test(new URL(document.referrer).pathname); } catch (e) {} }
+      if (fromChat && !/\/reels\//i.test(p)) allowReel(m[1]);
+      if (sentReel(m[1]) && !/\/reels\//i.test(p)) return null;
       return 'Reels are off';
     }
-    if (/^\/reels(\/|$)/.test(p)) return 'Reels are off';
+    if (/^\/reels(\/|$)/i.test(p)) return 'Reels are off';
     return null;
   }
 

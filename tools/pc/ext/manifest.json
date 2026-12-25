@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BackLife",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "No feeds, no Shorts, no Reels, no suggestions on YouTube, Instagram and Facebook. Fixed rules, no settings, nothing collected.",
   "icons": {
     "16": "icon16.png",
@@ -14,7 +14,8 @@
         "*://*.youtube.com/*",
         "*://*.instagram.com/*",
         "*://*.facebook.com/*",
-        "*://*.tiktok.com/*"
+        "*://*.tiktok.com/*",
+        "*://*.youtube-nocookie.com/*"
       ],
       "js": [
         "common.js"
@@ -62,10 +63,15 @@
     },
     {
       "matches": [
-        "*://www.facebook.com/*",
-        "*://web.facebook.com/*",
-        "*://m.facebook.com/*",
-        "*://facebook.com/*"
+        "*://*.facebook.com/*"
+      ],
+      "exclude_matches": [
+        "*://business.facebook.com/*",
+        "*://adsmanager.facebook.com/*",
+        "*://developers.facebook.com/*",
+        "*://l.facebook.com/*",
+        "*://lm.facebook.com/*",
+        "*://upload.facebook.com/*"
       ],
       "js": [
         "common.js",
@@ -83,6 +89,16 @@
       "js": [
         "common.js",
         "tt.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*.youtube-nocookie.com/*"
+      ],
+      "js": [
+        "common.js",
+        "off.js"
       ],
       "run_at": "document_start"
     }

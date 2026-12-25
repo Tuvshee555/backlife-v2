@@ -90,6 +90,8 @@ class BlockerService : AccessibilityService() {
         }
         handler.removeCallbacks(healthTick)
         handler.postDelayed(healthTick, 5_000)
+        // One of the apps may already be open (the service was restarted under it).
+        handler.postDelayed({ scheduleCheck(urgent = true) }, 300)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -113,11 +115,13 @@ class BlockerService : AccessibilityService() {
         super.onDestroy()
     }
 
-    override fun onInterrupt() {
-        clearCovers()
-        dropFloat()
-        dropShadeGuard()
-        dropEntry()
+    /** Meant for services that speak: "stop talking". Nothing here is feedback to be cut short. */
+    override fun onInterrupt() {}
+
+    /** The phone was turned while the screen was covered: the cover is refitted at once. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        fitEntry()
     }
 
     // ---- timing: react to the moment an app is opened or left, not to the next poll
@@ -276,7 +280,7 @@ class BlockerService : AccessibilityService() {
         if (pkg != null) {
             val lock = AdultLock.isOn()
             val watch = when {
-                pkg in browserApps -> true
+                pkg in browserApps || pkg in OTHER_CLIENTS -> true
                 !lock -> false
                 pkg in bypassApps -> true
                 pkg in homePkgs -> true // its uninstall question can be drawn inside the same window, with no new window to announce it
@@ -307,6 +311,7 @@ class BlockerService : AccessibilityService() {
             set += homePkgs
             browserApps = AdultLock.BROWSERS + AdultLock.SEARCH_APPS + installedBrowsers()
             set += browserApps
+            set += OTHER_CLIENTS
             if (AdultLock.isOn()) {
                 bypassApps = AdultLock.BYPASS_APPS + vpnApps()
                 set += AdultLock.SETTINGS_APPS
@@ -576,6 +581,9 @@ class BlockerService : AccessibilityService() {
             try {
                 AdultLock.apply(this@BlockerService)
                 AdultLock.healthCheck(this@BlockerService)
+                // At night, look at what is open even if it reports nothing by itself (a browser
+                // left on a full-screen video since before the hour).
+                if (NightBlock.isNight()) scheduleCheck()
                 // A browser installed since the last look is watched like the rest.
                 if (AdultLock.BROWSERS + AdultLock.SEARCH_APPS + installedBrowsers() != browserApps) {
                     Diag.log("browsers changed")
@@ -599,6 +607,10 @@ class BlockerService : AccessibilityService() {
     private fun guard(root: AccessibilityNodeInfo, pkg: String) {
         val lock = AdultLock.isOn()
         when {
+            pkg in OTHER_CLIENTS -> act(pkg, "other-client") {
+                toastOnce("BackLife: this app is off")
+                if (performGlobalAction(GLOBAL_ACTION_HOME)) "closed $pkg" else "home failed"
+            }
             // Night: no browser and no search app at all. This is the hour the filter gets
             // tested hardest, and a filtered search still finds something to look at.
             NightBlock.isNight() && pkg in browserApps -> act(pkg, "night:browser-app") {
@@ -777,6 +789,7 @@ class BlockerService : AccessibilityService() {
             fbTabsSeen = false
             fbSeenThisVisit = false
             fbSentReel = false
+            fbOtherSince = 0L
             fbScrolled = false
             fbSuspicious = false
             fbRecoverDone = false
@@ -850,7 +863,17 @@ class BlockerService : AccessibilityService() {
                     fbFeedSeen = true
                     if (!fbRecoverDone) fbSuspicious = true
                 }
-                "other" -> fbFeedSeen = false
+                "other" -> {
+                    fbFeedSeen = false
+                    // Settled on one of Facebook's own pages (a profile, a post): from here on a
+                    // reel was picked inside Facebook, not opened from a friend's link. Without
+                    // this, going to the app switcher and back on a profile made each of its
+                    // reels count as "sent".
+                    val t = SystemClock.uptimeMillis()
+                    if (fbSentReel || fbLabels < 8) fbOtherSince = 0L
+                    else if (fbOtherSince == 0L) fbOtherSince = t
+                    else if (t - fbOtherSince > 3_000) fbSeenThisVisit = true
+                }
             }
             if (fbSuspicious && facebookFeedEscaped(root)) return
             if (fbFeedSeen) {
@@ -932,6 +955,9 @@ class BlockerService : AccessibilityService() {
     private var fbTabsSeen = false
     private var fbSeenThisVisit = false
     private var fbSentReel = false
+    /** Since when one of Facebook's ordinary pages is showing, and how much was on it. */
+    private var fbOtherSince = 0L
+    private var fbLabels = 0
     private var fbPrevSel: String? = null
     /** When a tab other than Home was last seen selected. */
     private var fbOtherTabAt = 0L
@@ -968,6 +994,7 @@ class BlockerService : AccessibilityService() {
         fbDirty = false
         val read = readScreen(root, 350)
         val labels = read.labels
+        fbLabels = labels.size
         // What a post in a feed carries, as seen on a real device: a "React" button, a
         // "Comment, 3 comments" button, "Hide post" / "Hide ad", a "Reel" tile, the composer.
         val postMarkers = labels.count {
@@ -993,7 +1020,9 @@ class BlockerService : AccessibilityService() {
             labels.any { it.startsWith("add a comment") } -> "reel"
             // The story viewer: its reply box, on a screen of its own (the main screen's tabs
             // are not in it at all) or next to its row of reactions. It has no close button.
-            replyBox && (tabsInTree == 0 || reactions >= 2) -> "story"
+            // A business page has a "Send message" button too: it has a way back and followers.
+            replyBox && (tabsInTree == 0 || reactions >= 2) &&
+                !(read.hasBack && labels.any { "follower" in it || it == "follow" || it == "following" }) -> "story"
             // The Home feed scrolled far enough to hide its bars: the main screen's tabs are
             // still there but not showing, and there is no back arrow. That alone is the
             // evidence. Requiring a post's buttons to be found as well let the feed through
@@ -1472,10 +1501,23 @@ class BlockerService : AccessibilityService() {
                 val v = entryView ?: return
                 val now = SystemClock.uptimeMillis()
                 if (now >= entryUntil) {
-                    dropEntry()
-                    scheduleCheck(urgent = true)
+                    // Look first, lift after: whatever that look puts right happens unseen. If
+                    // it had to act (still on a screen that is not allowed), stay a bit longer.
+                    if (!entryShade && now - entryStarted < ENTRY_MAX_MS) {
+                        checkNow()
+                        if (entryView == null) return // dealt with (night, a small window)
+                        if (now - lastActionAt < 900) entryUntil = maxOf(entryUntil, now + 700)
+                    }
+                    if (now >= entryUntil) {
+                        dropEntry()
+                        scheduleCheck(urgent = true)
+                    } else {
+                        handler.removeCallbacks(this)
+                        handler.postDelayed(this, 250)
+                    }
                     return
                 }
+                fitEntry()
                 if (entryShade) {
                     // Sent home: the cover has done its job, and must not sit over the home screen.
                     val front = try { rootInActiveWindow?.packageName?.toString() } catch (_: Throwable) { null }
@@ -1568,12 +1610,33 @@ class BlockerService : AccessibilityService() {
         Diag.log("opening pause: $pkg covered for ${ENTRY_MS / 1000} s")
     }
 
+    /** The whole screen the way it is turned now, but for a strip at the very bottom: the gesture for the home screen starts there. */
+    private fun entryArea(): Rect {
+        val dm = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager)
+            .getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(dm)
+        return Rect(0, 0, dm.widthPixels, dm.heightPixels - (24 * dm.density).toInt())
+    }
+
+    private val entryRect = Rect()
+
+    /** An app that opens sideways (a full-screen video) turns the screen under the cover. */
+    private fun fitEntry() {
+        val v = entryView ?: return
+        try {
+            val want = entryArea()
+            if (want == entryRect) return
+            wm.updateViewLayout(v, coverParams(want))
+            entryRect.set(want)
+        } catch (e: Throwable) {
+            Diag.log("opening pause could not be refitted: $e")
+        }
+    }
+
     private fun addEntryView() {
         try {
-            val dm = resources.displayMetrics
-            val full = if (Build.VERSION.SDK_INT >= 30) Rect(wm.maximumWindowMetrics.bounds) else Rect(0, 0, dm.widthPixels, dm.heightPixels)
-            // The strip at the very bottom stays free: the gesture for the home screen starts there.
-            full.bottom -= (24 * dm.density).toInt()
+            val full = entryArea()
             val dark = night()
             val v = TextView(this).apply {
                 gravity = Gravity.CENTER
@@ -1585,6 +1648,7 @@ class BlockerService : AccessibilityService() {
                 isClickable = true // swallows touches
             }
             wm.addView(v, coverParams(full))
+            entryRect.set(full)
             val old = entryView
             entryView = v
             if (old != null) handler.postDelayed({ try { wm.removeViewImmediate(old) } catch (_: Throwable) {} }, 120)
@@ -1649,6 +1713,13 @@ class BlockerService : AccessibilityService() {
                                 val t = SystemClock.uptimeMillis()
                                 if (t - shieldBackAt > 700) { // a double tap is still one Back
                                     shieldBackAt = t
+                                    if (key.startsWith("fb:")) {
+                                        // That was the reel that was sent. The next one is not.
+                                        fbSentReel = false
+                                        fbSeenThisVisit = true
+                                        fbKind = null
+                                        lastActionAt = t + 400 // and no second Back while this one closes it
+                                    }
                                     Diag.log("sent reel: Back pressed -> " + back())
                                 }
                             } catch (e: Throwable) {
@@ -2041,9 +2112,17 @@ class BlockerService : AccessibilityService() {
         }
         currentPkg = pkg
         startWatchdog()
-        // A systemui window that Home does not dismiss: after fifteen tries it is left alone
-        // (the cover then expires by itself) rather than pressed at for ever.
-        if (shadeTries > 15) return
+        // A system window that Home does not dismiss: after fifteen tries the cover is let go
+        // (it may be something that needs answering), and Home is pressed only now and then.
+        // Not never: giving up altogether left the app open beneath for as long as one liked.
+        if (shadeTries > 15) {
+            if (now - shadeTryAt > 3_000) {
+                shadeTryAt = now
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            shadeAgain(500)
+            return
+        }
         // Cover first, then deal with it. The cover does not depend on anything being read.
         holdForShade(pkg)
         // The panel is not allowed over these apps, by day or at night. What went wrong before:
@@ -2399,6 +2478,9 @@ class BlockerService : AccessibilityService() {
                 toastOnce("BackLife: Saved is off")
                 back()
             }
+            // The answer just used is about to be out of date: not a second Back on it.
+            igSavedSeen = false
+            igSavedScanAt = SystemClock.uptimeMillis()
             return
         }
         // Any screen with the tab bar has at least the Reels button to hide.
@@ -2705,9 +2787,12 @@ class BlockerService : AccessibilityService() {
         if (tabs.size < 3) {
             // Fallback when the bar id changed: look for the tab labels themselves.
             val now = SystemClock.uptimeMillis()
-            if (now - lastFallbackScanAt > 5_000) {
+            // Rarely while it finds nothing (a video page), but at every look once it does:
+            // between two scans the covers would come down.
+            if (ytTabsByLabel || now - lastFallbackScanAt > 5_000) {
                 lastFallbackScanAt = now
                 tabs = tabsByLabel(root)
+                ytTabsByLabel = tabs.size >= 3
             }
         }
         tabs = tabs.sortedBy { left(it) }
@@ -2816,6 +2901,9 @@ class BlockerService : AccessibilityService() {
             }
         }
     }
+
+    /** The bar at the bottom was last found by its labels, not by its id. */
+    private var ytTabsByLabel = false
 
     // The page a video plays on.
     private var ytDirty = true
@@ -2926,7 +3014,8 @@ class BlockerService : AccessibilityService() {
                 }
             }
         } else {
-            for (id in listOf("search_query", "search_edit_text")) {
+            // The title over a video playing full screen, where there is no list beneath it.
+            for (id in listOf("search_query", "search_edit_text", "player_video_title_view")) {
                 val n = byId(root, YT, id) ?: continue
                 if (n.isFocused) continue // still being typed
                 (n.text ?: n.contentDescription)?.let { sb.append(it).append(" | ") }
@@ -3170,6 +3259,19 @@ class BlockerService : AccessibilityService() {
         const val YT = "com.google.android.youtube"
         const val FB = "com.facebook.katana"
 
+        /**
+         * The same feeds in another app: the small versions of Facebook and Instagram, other
+         * players for YouTube, and TikTok. No rules exist for their screens, so installing one
+         * was a way round everything here. They are closed.
+         */
+        private val OTHER_CLIENTS = setOf(
+            "com.facebook.lite", "com.instagram.lite",
+            "com.google.android.apps.youtube.mango", "app.revanced.android.youtube", "app.rvx.android.youtube",
+            "com.vanced.android.youtube", "org.schabi.newpipe", "com.github.libretube", "free.rm.skytube.oss",
+            "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.ss.android.ugc.aweme",
+            "com.zhiliaoapp.musically.go", "com.ss.android.ugc.tiktok.lite",
+        )
+
         private val FB_TAB = Regex("^(.+?), tab \\d+ of \\d+", RegexOption.IGNORE_CASE)
         private val FB_HIDDEN_TABS = setOf("reels", "video", "videos", "watch", "marketplace")
 
@@ -3190,12 +3292,13 @@ class BlockerService : AccessibilityService() {
         private const val LOOP_WINDOW_MS = 8_000L
         private const val LOOP_LIMIT = 7
 
-        /** Instagram's full-screen reel player. */
         /** Instagram's story viewer. */
         private val IG_STORY_IDS = listOf("reel_viewer_root", "reel_viewer_media_layout", "reel_viewer_front_layer")
         private const val OPEN_GRACE_MS = 1_200L
         /** How long the whole screen is covered when one of the apps is opened. */
         private const val ENTRY_MS = 5_000L
+        /** And at the very most, when the app is still being moved off a screen that is off. */
+        private const val ENTRY_MAX_MS = 9_000L
         /** Back in front sooner than this after being covered over: not a fresh opening. */
         private const val ENTRY_AWAY_MS = 2_500L
         /** After an app was left: how often, and for how long, to look whether it is back. */

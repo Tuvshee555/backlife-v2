@@ -9,7 +9,7 @@ package com.backlife.feed.blocker
  * outside links through.
  */
 object Sites {
-    private val DOMAINS = listOf("youtube.com", "youtu.be", "instagram.com", "facebook.com", "fb.com", "fb.watch")
+    private val DOMAINS = listOf("youtube.com", "youtu.be", "instagram.com", "facebook.com", "fb.com", "fb.watch", "tiktok.com")
     private val PASS_HOSTS = setOf("accounts.youtube.com", "l.facebook.com", "lm.facebook.com", "l.instagram.com")
     /** First words of a path that are let through, as whole words: "/login.php" yes, "/loginov" no. */
     private val PASS_WORDS = setOf(

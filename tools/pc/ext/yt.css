@@ -34,6 +34,7 @@ ytd-watch-next-secondary-results-renderer,
 .ytp-autonav-endscreen-countdown-overlay,
 .ytp-pause-overlay,
 .ytp-suggestion-set,
+ytd-watch-flexy:not([playlist]) .ytp-next-button,
 
 /* The left rail: Home, Subscriptions and the browse-by-topic entries */
 ytd-guide-entry-renderer:has(a#endpoint[href="/"]),

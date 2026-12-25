@@ -21,8 +21,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build release APK
-        run: ./gradlew --no-daemon assembleRelease
+      # Nothing is published unless all of these pass.
+      - name: Check that the generated copies match their sources
+        run: python3 tools/topics.py && git diff --exit-code
+
+      - name: Test the browser extension's word lists
+        run: node tools/pc/test/topics.js
+
+      - name: Test the computer's watcher
+        shell: pwsh
+        run: ./tools/pc/test/verdict.ps1 -Src "$PWD/tools/pc/BackLifePC.cmd"
+
+      - name: Test and build the phone app
+        run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk BackLifeFeed.apk
