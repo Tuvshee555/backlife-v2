@@ -213,6 +213,7 @@ object Filters {
                 ".ytp-endscreen-content", ".ytp-ce-element", ".ytp-suggestion-set", "ytm-watch-next-feed",
             ),
             kicks = listOf(
+                Kick("^/(playlist|watch)\\?(.*&)?list=LL(&|$)", "/feed/you"), // Liked videos
                 Kick(
                     "^/(?!feed/you|feed/library|feed/history|feed/playlists|feed/downloads|feed/channels|feed/storefront|playlist|watch|results|channel/|c/|user/|@|signin|logout|account|select_site|oops|premium|paid_memberships|sw\\.js|youtubei|api/|embed|redirect|post/|hashtag|source|upload|create|live_chat|supported_browsers|t/|howyoutubeworks|error)",
                     "/feed/you",

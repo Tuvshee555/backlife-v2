@@ -28,6 +28,14 @@ Expect 'media-search' 'search.brave.com/images?q=cats' 'x'
 Expect 'media-search' 'www.bing.com/images/search?q=cats' 'x'
 Expect 'media-search' 'duckduckgo.com/?q=cats&iax=images&ia=images' 'x'
 Expect 'media-search' 'yandex.com/images/search?text=cats' 'x'
+Expect 'media-search' 'www.google.com/search?q=cats&udm=39' 'x'
+Expect 'media-search' 'some-site.translate.goog/en?_x_tr_sl=ja' 'x'
+Expect 'media-search' 'www.croxyproxy.com/' 'x'
+Expect '' 'translate.google.com/?sl=en&tl=mn' "Google Translate$C"
+Expect 'adult' 'www.google.com/search?q=%D0%BF%D0%BE%D1%80%D0%BD%D0%BE' 'x'
+Expect 'adult' 'www.google.com/search?q=anime+18%2B' 'x'
+Expect '' 'www.google.com/search?q=iphone+18+pro' "x$C"
+Expect '' 'www.google.com/search?q=%D1%81%D0%B5%D0%BA%D1%81%D1%82%D0%B0%D0%BD%D1%82' "x$C"
 # ordinary pages whose names merely contain such a word: left alone
 Expect '' 'www.zara.com/shop/nude-heels-p123.html' "Nude heels$C"
 Expect '' 'www.netflix.com/title/sex-education' "Sex Education$C"

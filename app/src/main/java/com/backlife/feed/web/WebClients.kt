@@ -83,6 +83,12 @@ class FeedChromeClient(private val f: NetworkFragment) : WebChromeClient() {
                 v.destroy()
                 return true
             }
+
+            // Unhandled, this would end the whole app, the blocker with it.
+            override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                v.destroy()
+                return true
+            }
         }
         (resultMsg.obj as WebView.WebViewTransport).webView = temp
         resultMsg.sendToTarget()

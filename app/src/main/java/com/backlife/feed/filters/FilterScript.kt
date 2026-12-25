@@ -1,6 +1,7 @@
 package com.backlife.feed.filters
 
 import com.backlife.feed.Network
+import com.backlife.feed.blocker.Topics
 import com.backlife.feed.prefs.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +46,7 @@ object FilterScript {
                 val to = if (homeHidden) "/feed/library" else "/"
                 kicks.put(JSONObject().put("pattern", "^/feed/subscriptions").put("to", to))
             }
+            js.put(topicsScript())
         }
 
         val cfg = JSONObject()
@@ -58,6 +60,26 @@ object FilterScript {
             .put("noAutoplay", noAutoplay)
 
         return CORE.replace("__CFG__", cfg.toString())
+    }
+
+    /**
+     * Banned topics (Topics.kt) in this tab too: a search for one, or a video whose title says
+     * so, leads back to You. The title lags behind the address for a moment after moving on,
+     * so it must stand still for two looks.
+     */
+    internal fun topicsScript(): String {
+        fun rx(r: Regex) = "new RegExp(" + JSONObject.quote(r.pattern) + ")"
+        return """
+            if (!/(^|\.)youtube\.com$/.test(location.hostname)) return;
+            var u = new URL(location.href), search = u.pathname === '/results';
+            var t = search ? u.searchParams.get('search_query') || '' : u.pathname === '/watch' ? document.title : '';
+            var key = u.href + ' ' + t, now = Date.now();
+            if (B.topicKey !== key) { B.topicKey = key; B.topicAt = now; }
+            if (!t || (!search && now - B.topicAt < 1500)) return;
+            t = t.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019]/g, "'").toLowerCase();
+            var chess = ${rx(Topics.CHESS)}.test(t);
+            if (${rx(Topics.SPORTS)}.test(chess ? t.replace(/\bworld cup\b/g, ' ') : t) || (!chess && ${rx(Topics.GAMING)}.test(t))) location.replace('/feed/you');
+        """.trimIndent()
     }
 
     /**
@@ -170,6 +192,8 @@ object FilterScript {
   }
 
   function resolveKick(path) {
+    // Signing in passes through Google's own pages, which are not the site's.
+    if (/^(accounts|consent)\.(google|youtube)\./.test(location.hostname)) return null;
     var ks = B.cfg.kicks || [];
     for (var i = 0; i < ks.length; i++) {
       var re; try { re = new RegExp(ks[i].pattern, 'i'); } catch (e) { continue; }

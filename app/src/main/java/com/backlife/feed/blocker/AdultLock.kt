@@ -3,6 +3,7 @@ package com.backlife.feed.blocker
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.provider.Settings
 import com.backlife.feed.prefs.Prefs
 import java.net.HttpURLConnection
@@ -32,6 +33,7 @@ object AdultLock {
         "family.cloudflare-dns.com",
         "family-filter-dns.cleanbrowsing.org",
     )
+    private const val FIRST_AGAIN_MS = 60L * 60 * 1000
     const val WAIT_MS = 7L * 24 * 60 * 60 * 1000
 
     private const val ON = "al_on"
@@ -84,30 +86,55 @@ object AdultLock {
 
     /**
      * With a fixed DNS host, the phone has no internet at all if that host is unreachable.
-     * Called every few minutes: when the network is connected but not working twice in a
-     * row, move on to the next family filter. It never switches to an unfiltered one.
+     * Called every few minutes: when the network is connected but has not worked for a while,
+     * move on to the next family filter. It never switches to an unfiltered one. Once the
+     * first filter answers again it is used again.
      */
-    private var badChecks = 0
+    private var badSince = 0L
+    private var triedFirstAt = 0L
     fun healthCheck(ctx: Context) {
         if (!isOn() || !canEnforce(ctx)) return
         try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return) ?: return
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
-            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                badChecks = 0
+            val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                badSince = 0L // offline: says nothing about the filter
                 return
             }
-            if (++badChecks >= 2) {
-                badChecks = 0
-                val next = (Prefs.sp.getInt(PROVIDER, 0) + 1).mod(PROVIDERS.size)
-                Prefs.sp.edit().putInt(PROVIDER, next).apply()
-                Diag.log("adult lock: network not working with the current filter, switching to ${PROVIDERS[next]}")
-                apply(ctx)
+            val up = SystemClock.elapsedRealtime()
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                badSince = 0L
+                if (provider() != PROVIDERS[0] && (triedFirstAt == 0L || up - triedFirstAt > FIRST_AGAIN_MS)) {
+                    triedFirstAt = up
+                    backToFirst(ctx.applicationContext)
+                }
+                return
             }
+            // Not on one bad look: a network takes a moment to come up.
+            if (badSince == 0L) { badSince = up; return }
+            if (up - badSince < 150_000) return
+            badSince = 0L
+            triedFirstAt = up
+            val next = (Prefs.sp.getInt(PROVIDER, 0) + 1).mod(PROVIDERS.size)
+            Prefs.sp.edit().putInt(PROVIDER, next).apply()
+            Diag.log("adult lock: network not working with the current filter, switching to ${PROVIDERS[next]}")
+            apply(ctx)
         } catch (e: Exception) {
             Diag.log("adult lock: health check failed: $e")
         }
+    }
+
+    /** Uses the first filter again if it can be reached from here (853 is Private DNS's port). */
+    private fun backToFirst(ctx: Context) {
+        Thread {
+            try {
+                java.net.Socket().use { it.connect(java.net.InetSocketAddress(PROVIDERS[0], 853), 5000) }
+                Prefs.sp.edit().putInt(PROVIDER, 0).apply()
+                Diag.log("adult lock: ${PROVIDERS[0]} answers again")
+                apply(ctx)
+            } catch (_: Exception) {
+            }
+        }.start()
     }
 
     /** The service listens to more apps while the lock is on. */
@@ -211,14 +238,14 @@ object AdultLock {
         "gangbang", "deepthroat", "camgirl", "masturbat", "sexvid", "sextube",
         "doujin", "ahegao", "futanari", "oppai", "gelbooru", "danbooru", "sankaku", "literotica", "camwhores",
         "bukkake", "titjob", "upskirt", "cameltoe", "stepmom", "stepsis", "stepsister", "stepdaughter", "uncensored",
-        "softcore", "striptease", "playboy",
+        "softcore", "striptease", "playboy", "missav", "jable.tv", "redgifs", "simpcity.",
     )
 
     /**
      * These do occur inside ordinary ones: "jerome.gov", "chapter-18", "sussexcampus". In an
      * address a space is written "+", so "iphone+18+pro" is not "18+".
      */
-    private val TRICKY = Regex("(^|[^a-z])(r-18([^0-9]|$)|erome\\.)|(?<!sus|es|middle)sexcam(?!p)|(^|[^0-9a-z])18(%2b|\\+($|[^0-9a-z+]))")
+    private val TRICKY = Regex("(^|[^a-z])(r-18([^0-9]|$)|erome\\.)|(?<!sus|es|middle)sexcam(?!p)|(^|[^0-9a-z])18(%2b|\\+($|[\\s&#]))")
 
     /**
      * Only as whole words, and only in an address or search that has been entered, never one
@@ -232,12 +259,33 @@ object AdultLock {
         "escort", "escorts", "busty", "booty", "thicc", "onlyfan", "xxxx", "sexual",
     )
 
+    /**
+     * Of those, the ones ordinary pages have in their names ("Sex_education", "naked-eye-comet",
+     * "harem-pants"): they count in a site's own name and in a search, not in a page's address.
+     */
+    private val SOFT = setOf("sex", "sexual", "nude", "nudity", "naked", "anal", "harem", "escort", "escorts", "booty")
+
+    /** Russian and Mongolian, from the start of a word. */
+    private val CYRILLIC = Regex("(?<![\u0430-\u044f\u0451\u04e9\u04af])(порн|секс(?!т[еа])|сэкс|хентай|эротик|нүцгэн|янхан)")
+
+    /** The names search engines give to the words searched for. */
+    private val SEARCH_KEYS = setOf("q", "query", "search_query", "p", "text", "k", "wd", "search", "keyword", "keywords", "s")
+
     private val SPLIT = Regex("[^a-z0-9]+")
 
+    private fun decode(s: String): String = try { java.net.URLDecoder.decode(s, "UTF-8") } catch (_: IllegalArgumentException) { s }
+
     fun isExplicit(raw: String): Boolean {
-        val t = raw.lowercase()
-        if (SUBSTRINGS.any { it in t } || TRICKY.containsMatchIn(t)) return true
-        return t.split(SPLIT).any { it in WORDS }
+        val low = raw.trim().lowercase()
+        val t = decode(low)
+        if (SUBSTRINGS.any { it in t } || TRICKY.containsMatchIn(low) || CYRILLIC.containsMatchIn(t.lowercase())) return true
+        if (t.split(SPLIT).any { it in WORDS && it !in SOFT }) return true
+        val a = low.substringAfter("://")
+        val host = a.takeWhile { it != '/' && it != '?' && it != '#' } // or the bare words of a search
+        val asked = a.substringAfter('?', "").substringBefore('#').split('&')
+            .filter { it.substringBefore('=') in SEARCH_KEYS }
+            .joinToString(" ") { decode(it.substringAfter('=')) }
+        return "$host $asked".split(SPLIT).any { it in SOFT }
     }
 
     /** Browsers whose address bar is watched. */
@@ -275,5 +323,7 @@ object AdultLock {
         "com.android.packageinstaller", "com.miui.packageinstaller", "com.miui.home", "com.mi.android.globallauncher",
         // Xiaomi's other doors to uninstalling: its installer for the global ROM and the cleaner.
         "com.miui.global.packageinstaller", "com.miui.cleanmaster", "com.miui.cleaner",
+        // Its app store, which lists apps to uninstall, and the second space.
+        "com.xiaomi.mipicks", "com.xiaomi.market", "com.miui.securitycore",
     )
 }

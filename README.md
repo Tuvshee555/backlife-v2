@@ -185,14 +185,20 @@ through. On the computer the extension can also read the video's own tags and ca
 Turned on from the Blocker tab (needs the same `WRITE_SECURE_SETTINGS` grant as auto-repair):
 
 - **Whole phone:** Private DNS is set to a family filter (`family.adguard-dns.com`, with
-  Cloudflare and CleanBrowsing family filters as fallbacks if the network stops working).
+  Cloudflare and CleanBrowsing family filters as fallbacks if the network stops working
+  for a few minutes; the first is used again once it answers).
   Adult sites don't resolve in any browser or app; Google and Bing run with safe search.
   The setting is written back the moment it is changed.
 - **Browsers:** the address bar is read, and pages or searches with explicit terms are closed.
   Image and video search (Google, Bing, DuckDuckGo, Yandex, Yahoo, Brave) are closed too:
-  those tabs fill with thumbnails even when the sites themselves are filtered.
+  those tabs fill with thumbnails even when the sites themselves are filtered. So are pages
+  fetched through Google's translated copies (`translate.goog`) or CroxyProxy, which the DNS
+  filter never sees, and Chrome's own page for choosing a DNS provider. Everyday words that
+  page names use ("Sex_education", "naked-eye") count only in a site's name or a search.
 - **Lock:** while on, the screens that could remove it (this app's info page, its uninstall
-  dialog, the Private DNS setting, its accessibility switch) are closed when opened. It comes
+  dialog, the Private DNS setting, its accessibility switch, its storage page, the second space) are
+  closed when opened. They are recognised in English, so with the phone in another language
+  every settings or installer screen that names this app is closed, updates included. It comes
   off only after asking in the Blocker tab and waiting 7 days, checked against internet time.
 
 - **Ways around:** Tor, browsers that fetch pages through their own servers or a built-in
@@ -202,6 +208,8 @@ Turned on from the Blocker tab (needs the same `WRITE_SECURE_SETTINGS` grant as 
 
 Not covered: adult content inside apps on ordinary domains (X, Reddit, Telegram), and removal
 over adb from a computer. Screen detection goes by English wording.
+The exact wording of HyperOS's storage and second-space pages and of Chrome's DNS page has
+not been seen on the phone yet.
 
 ## Windows computer
 

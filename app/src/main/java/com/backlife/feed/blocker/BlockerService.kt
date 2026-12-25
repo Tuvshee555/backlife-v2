@@ -609,31 +609,40 @@ class BlockerService : AccessibilityService() {
         when {
             pkg in OTHER_CLIENTS -> act(pkg, "other-client") {
                 toastOnce("BackLife: this app is off")
-                if (performGlobalAction(GLOBAL_ACTION_HOME)) "closed $pkg" else "home failed"
+                sendAway(root)
             }
             // Night: no browser and no search app at all. This is the hour the filter gets
             // tested hardest, and a filtered search still finds something to look at.
             NightBlock.isNight() && pkg in browserApps -> act(pkg, "night:browser-app") {
                 toastOnce("Browsers are closed until ${NightBlock.ENDS}")
-                if (performGlobalAction(GLOBAL_ACTION_HOME)) "closed $pkg" else "home failed"
+                sendAway(root)
             }
             lock && pkg in bypassApps -> act(pkg, "adult:bypass-app") {
-                performGlobalAction(GLOBAL_ACTION_HOME)
                 toastOnce("Blocked while the adult lock is on")
-                "closed $pkg"
+                sendAway(root)
             }
             pkg in browserApps -> {
-                val shown = browserAddress(root, pkg) ?: return
+                val shown = browserAddress(root, pkg)
+                if (shown == null) {
+                    if (lock && secureDnsPage(root)) act(pkg, "adult:secure-dns") {
+                        toastOnce("Locked. Ask to unlock in BackLife Feed and wait.")
+                        back()
+                    }
+                    return
+                }
                 val site = Sites.blocked(shown)
                 // Picture and video search: a filtered search still fills these with thumbnails.
                 val media = lock && !site && Sites.mediaSearch(shown)
-                if (site || media || lock && AdultLock.isExplicit(shown)) {
-                    act(pkg, if (site) "site:browser" else if (media) "adult:media-search" else "adult:browser") {
+                val relay = lock && !site && !media && Sites.relayed(shown)
+                if (site || media || relay || lock && AdultLock.isExplicit(shown)) {
+                    act(pkg, if (site) "site:browser" else if (media) "adult:media-search" else if (relay) "adult:relay" else "adult:browser") {
                         performGlobalAction(GLOBAL_ACTION_BACK)
-                        handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
+                        if (smallWindow(root)) handler.postDelayed({ scheduleCheck(urgent = true) }, 700) // Home would leave it open
+                        else handler.postDelayed({ try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }, 250)
                         toastOnce(
                             when {
                                 media -> "Image and video search are off"
+                                relay -> "Pages opened through a translator or proxy are off"
                                 !site -> "Blocked"
                                 NightBlock.isNight() -> "Closed until ${NightBlock.ENDS}"
                                 else -> "BackLife: not in a browser. Use the app."
@@ -646,11 +655,27 @@ class BlockerService : AccessibilityService() {
             lock && pkg in AdultLock.SETTINGS_APPS -> {
                 val why = removalScreen(root, pkg) ?: return
                 act(pkg, "adult:settings($why)") {
-                    Toast.makeText(this, "Locked. Ask to unlock in BackLife Feed and wait.", Toast.LENGTH_LONG).show()
+                    val say = if (why == "not-english") "Locked. Set the phone's language to English to open this." else "Locked. Ask to unlock in BackLife Feed and wait."
+                    Toast.makeText(this, say, Toast.LENGTH_LONG).show()
                     back()
                 }
             }
         }
+    }
+
+    /** Out of an app that is off. Home leaves a floating window where it is; Back closes it. */
+    private fun sendAway(root: AccessibilityNodeInfo): String {
+        handler.postDelayed({ scheduleCheck(urgent = true) }, 700)
+        return if (smallWindow(root)) back() else if (performGlobalAction(GLOBAL_ACTION_HOME)) "home" else "home failed"
+    }
+
+    /**
+     * Chrome's own page for choosing a DNS provider, which would go round the phone's filter.
+     * The page above it also says "Use secure DNS", but offers no providers.
+     */
+    private fun secureDnsPage(root: AccessibilityNodeInfo): Boolean {
+        fun has(t: String) = try { !root.findAccessibilityNodeInfosByText(t).isNullOrEmpty() } catch (_: Exception) { false }
+        return has("Use secure DNS") && (has("Choose another provider") || has("current service provider") || has("custom provider"))
     }
 
     /**
@@ -707,8 +732,14 @@ class BlockerService : AccessibilityService() {
         // Changing Private DNS.
         if (has("Private DNS provider hostname")) return "private-dns"
 
+        // A second space is a second phone, in which this service does not run.
+        if (pkg == "com.miui.securitycore" && has("Second space")) return "second-space"
+
         val mine = texts(APP_LABEL)
         if (mine.isEmpty()) return null
+        // Everything below reads English. In another language, any settings screen that names
+        // this app is closed, or changing the language would switch the lock's guard off.
+        if (pkg !in homePkgs && android.content.res.Resources.getSystem().configuration.locales[0].language != "en") return "not-english"
         // A question that names this app: "Uninstall BackLife Feed?", "Stop BackLife Feed?"...
         if (mine.any {
                 it.contains("uninstall", true) || it.contains("delete", true) || it.contains("remove", true) ||
@@ -734,8 +765,8 @@ class BlockerService : AccessibilityService() {
             // The home screen: only a dialog that names this app (handled above). Its icon label
             // is always somewhere on the home screen, so nothing looser is safe here.
             pkg in homePkgs -> null
-            // This app's info page.
-            else -> if (has("Force stop") || exact("Uninstall") && exact("Clear data")) "app-info" else null
+            // This app's info page, and its storage page: clearing the data wipes the lock.
+            else -> if (has("Force stop") || has("Clear data") || has("Clear storage") || has("Clear all data") || exact("Clear cache")) "app-info" else null
         }
     }
 
@@ -745,7 +776,11 @@ class BlockerService : AccessibilityService() {
         for (n in rows.take(4)) {
             // up to the row that holds the name, then anything checkable inside it
             var row: AccessibilityNodeInfo? = n
-            repeat(3) { row = try { row?.parent } catch (_: Exception) { null } ?: row }
+            // but not up to the list itself, where any other app's tick would count
+            repeat(3) {
+                val p = try { row?.parent } catch (_: Exception) { null }
+                if (p != null && !p.isScrollable && p.collectionInfo == null) row = p
+            }
             val top = row ?: continue
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(top)
@@ -2215,7 +2250,9 @@ class BlockerService : AccessibilityService() {
                     }
                 }
                 if (p == null || p == front) continue // (front: a pop-up of the app in use, not a floating app)
-                if (p == IG || p == YT || p == FB) {
+                if (p == IG || p == YT || p == FB || p in OTHER_CLIENTS || NightBlock.isNight() && p in browserApps ||
+                    AdultLock.isOn() && p in bypassApps
+                ) {
                     floatPip = pip
                     return p to r
                 }

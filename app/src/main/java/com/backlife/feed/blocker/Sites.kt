@@ -21,26 +21,38 @@ object Sites {
 
     // Image and video search: pages of pictures, where a filtered search still shows plenty.
     private val MEDIA_SEARCH = listOf(
-        Regex("(^|\\.)google\\.[a-z.]+/.*[?&](tbm=(isch|vid)|udm=(2|7))(&|#|$)"),
+        Regex("(^|\\.)google\\.[a-z.]+/.*[?&](tbm=(isch|vid)|udm=(2|7|39))(&|#|$)"),
         Regex("(^|\\.)google\\.[a-z.]+/(imghp|videohp)"),
         Regex("(^|\\.)bing\\.com/(images|videos)"),
         Regex("(^|\\.)duckduckgo\\.com/.*[?&]iax?=(images|videos)"),
         Regex("(^|\\.)yandex\\.[a-z.]+/(images|video)"),
         Regex("(^|\\.)(images|video)\\.search\\.yahoo\\.com"),
         Regex("(^|\\.)search\\.brave\\.com/(images|videos)"),
+        Regex("(^|\\.)(ecosia\\.org|ya\\.ru)/(images|video)"),
+        Regex("(^|\\.)(startpage|qwant)\\.com/.*[?&](cat|t)=(images|videos?)"),
     )
+
+    // Pages fetched by another server, which the DNS filter never gets to see: Google's
+    // translated copies of sites, and the best-known web proxy.
+    private val RELAYS = Regex("^[^/?]*\\.translate\\.goog([/:?]|$)|^([^/?]*\\.)?croxyproxy\\.|[?&]__cpo=")
+
+    /** Is [address] somebody else's copy of a page? */
+    fun relayed(address: String): Boolean = RELAYS.containsMatchIn(address.trim().lowercase().replaceFirst(SCHEME, ""))
+
+    /** Words being searched, not an address. (After the "?" of an address a space is possible.) */
+    private fun isWords(a: String) = a.isEmpty() || a.substringBefore('?').any { it.isWhitespace() }
 
     /** Is [address] the pictures or videos tab of a search engine? */
     fun mediaSearch(address: String): Boolean {
         val a = address.trim().lowercase().replaceFirst(SCHEME, "")
-        if (a.isEmpty() || a.any { it.isWhitespace() }) return false
+        if (isWords(a)) return false
         return MEDIA_SEARCH.any { it.containsMatchIn(a) }
     }
 
     /** [address] is what a browser's address bar shows: with or without https://, maybe only the host. */
     fun blocked(address: String): Boolean {
         var a = address.trim().lowercase()
-        if (a.isEmpty() || a.any { it.isWhitespace() }) return false // words being searched, not an address
+        if (isWords(a)) return false
         a = a.replaceFirst(SCHEME, "") // only a leading "https://", not one inside the address
         val host = a.takeWhile { it != '/' && it != '?' && it != '#' && it != ':' }.removeSuffix(".")
         if (host in PASS_HOSTS) return false

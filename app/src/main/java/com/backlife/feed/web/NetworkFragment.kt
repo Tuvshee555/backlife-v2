@@ -286,7 +286,7 @@ class NetworkFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        webView?.onResume()
+        if (!isHidden) webView?.onResume()
         refreshIfChanged()
         checkLimit()
         if (!isHidden) startTicking()
@@ -330,6 +330,10 @@ class NetworkFragment : Fragment() {
         val night = NightBlock.isNight()
         val over = Usage.overLimit(network)
         if (night || over) {
+            // A video in full screen lies over the notice; and coming back to the app starts
+            // the page again, so it is paused every time, not only when the notice appears.
+            if (!isHidden) (activity as? MainActivity)?.exitFullscreen()
+            webView?.onPause()
             if (!isOverLimitShown()) {
                 if (night) {
                     bb.limitTitle.text = getString(R.string.night_title)
@@ -340,11 +344,10 @@ class NetworkFragment : Fragment() {
                     bb.limitBody.text = getString(R.string.limit_body, Prefs.limitMinutes(network))
                 }
                 bb.limitOverlay.visibility = View.VISIBLE
-                webView?.onPause()
             }
         } else if (isOverLimitShown()) {
             bb.limitOverlay.visibility = View.GONE
-            webView?.onResume()
+            if (!isHidden) webView?.onResume()
         }
     }
 

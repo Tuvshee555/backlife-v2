@@ -135,9 +135,9 @@ def ps(rx):
 
 
 replace_between("app/src/main/java/com/backlife/feed/blocker/Topics.kt", "    // >>> lists (written by tools/topics.py; do not edit here)", "    // <<< lists", "\n".join([
-    f"    private val SPORTS = Regex({kotlin(RX['sports'])})",
-    f"    private val CHESS = Regex({kotlin(RX['chess'])})",
-    f"    private val GAMING = Regex({kotlin(RX['gaming'])})",
+    f"    internal val SPORTS = Regex({kotlin(RX['sports'])})",
+    f"    internal val CHESS = Regex({kotlin(RX['chess'])})",
+    f"    internal val GAMING = Regex({kotlin(RX['gaming'])})",
 ]))
 replace_between("tools/pc/ext/common.js", "  // >>> lists (written by tools/topics.py; do not edit here)", "  // <<< lists", "\n".join([
     f"  var SPORTS = {js(RX['sports'])};",

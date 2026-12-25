@@ -739,7 +739,7 @@ $AdultParts = @(
     'motherless.', 'tnaflix', 'beeg.com', 'thumbzilla', 'fapello', 'coomer.', 'nsfw', 'blowjob', 'handjob', 'cumshot', 'creampie',
     'gangbang', 'deepthroat', 'camgirl', 'masturbat', 'sexvid', 'sextube', 'doujin', 'ahegao', 'futanari', 'oppai', 'gelbooru',
     'danbooru', 'sankaku', 'literotica', 'camwhores', 'bukkake', 'titjob', 'upskirt', 'cameltoe', 'stepmom', 'stepsis', 'stepsister', 'stepdaughter',
-    'uncensored', 'softcore', 'striptease', 'playboy'
+    'uncensored', 'softcore', 'striptease', 'playboy', 'missav', 'jable.tv', 'redgifs', 'simpcity.'
 )
 $AdultWords = @(
     'sex', 'sexy', 'sexo', 'xxx', 'nude', 'nudes', 'nudity', 'naked', 'boobs', 'tits', 'pussy', 'milf',
@@ -759,6 +759,9 @@ function Test-Explicit([string]$site, [string]$path, [string]$query) {
     foreach ($part in $AdultParts) { if ($all.Contains($part)) { return $true } }
     # "chapter-18", "jerome.gov" and "sussexcampus" have these inside; they do not count.
     if ($all -match '(^|[^a-z])(r-18([^0-9]|$)|erome\.)|(?<!sus|es|middle)sexcam(?!p)') { return $true }
+    if (($path + '?' + $query) -match '(^|[^0-9a-z])18%2b') { return $true } # "18+", as it stands in an address
+    # Russian and Mongolian, from the start of a word (this file holds plain letters only)
+    if ($all.ToLowerInvariant() -match '(?<![\u0430-\u044f\u0451\u04e9\u04af])(\u043f\u043e\u0440\u043d|\u0441\u0435\u043a\u0441(?!\u0442[\u0435\u0430])|\u0441\u044d\u043a\u0441|\u0445\u0435\u043d\u0442\u0430\u0439|\u044d\u0440\u043e\u0442\u0438\u043a|\u043d\u04af\u0446\u0433\u044d\u043d|\u044f\u043d\u0445\u0430\u043d)') { return $true }
     $words = @($site -split '[^a-z0-9]+')
     foreach ($pair in ($query -split '&')) {
         $eq = $pair.IndexOf('=')
@@ -772,16 +775,20 @@ function Test-Explicit([string]$site, [string]$path, [string]$query) {
     return $false
 }
 
-# The pictures or videos tab of a search engine.
+# The pictures or videos tab of a search engine, or a page fetched through a translator or proxy.
 function Test-MediaSearch([string]$address) {
     foreach ($rx in @(
-        '(^|\.)google\.[a-z.]+/.*[?&](tbm=(isch|vid)|udm=(2|7))(&|#|$)',
+        '(^|\.)google\.[a-z.]+/.*[?&](tbm=(isch|vid)|udm=(2|7|39))(&|#|$)',
         '(^|\.)google\.[a-z.]+/(imghp|videohp)',
         '(^|\.)bing\.com/(images|videos)',
         '(^|\.)duckduckgo\.com/.*[?&]iax?=(images|videos)',
         '(^|\.)yandex\.[a-z.]+/(images|video)',
         '(^|\.)(images|video)\.search\.yahoo\.com',
-        '(^|\.)search\.brave\.com/(images|videos)'
+        '(^|\.)search\.brave\.com/(images|videos)',
+        '(^|\.)(ecosia\.org|ya\.ru)/(images|video)',
+        '(^|\.)(startpage|qwant)\.com/.*[?&](cat|t)=(images|videos?)',
+        # somebody else's copy of a page, which the DNS filter never gets to see
+        '^[^/?]*\.translate\.goog([/:?]|$)', '^([^/?]*\.)?croxyproxy\.', '[?&]__cpo='
     )) { if ($address -match $rx) { return $true } }
     return $false
 }

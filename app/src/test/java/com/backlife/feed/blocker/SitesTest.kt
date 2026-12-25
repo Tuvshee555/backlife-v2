@@ -47,6 +47,15 @@ class SitesTest {
         ).forEach { assertEquals(it, false, Sites.mediaSearch(it)) }
     }
 
+    @Test fun morePictureSearchAndRelays() {
+        listOf("google.com/search?q=a b&udm=39", "ecosia.org/images?q=x", "ya.ru/images/search?text=x", "startpage.com/sp/search?query=x&cat=images", "qwant.com/?q=x&t=videos")
+            .forEach { assertEquals(it, true, Sites.mediaSearch(it)) }
+        listOf("https://missav-ws.translate.goog/en?_x_tr_sl=ja", "a.translate.goog", "www.croxyproxy.com/", "example.com/?__cpo=1").forEach { assertEquals(it, true, Sites.relayed(it)) }
+        listOf("translate.google.com/?sl=en", "google.com/search?q=translate.goog", "", "example.com").forEach { assertEquals(it, false, Sites.relayed(it)) }
+        assertEquals(true, Sites.blocked("youtube.com/results?search_query=a b"))
+        assertEquals(false, Sites.blocked("what is youtube.com?"))
+    }
+
     @Test fun nightHours() {
         // 2026-12-14 is a Monday, 2026-12-18 a Friday.
         fun at(day: Int, h: Int, m: Int = 0) = LocalDateTime.of(2026, 12, day, h, m)
